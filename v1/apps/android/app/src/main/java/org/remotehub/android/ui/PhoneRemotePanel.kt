@@ -416,6 +416,35 @@ fun PhoneRemoteControlTab(
                 }
             }
 
+            // WeChat AI Xiaowei voice control tip card
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = RhTokens.Canvas,
+                border = BorderStroke(0.75.dp, RhTokens.Divider),
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = "支持微信 AI 助手「小微」一句话遥控",
+                        fontSize = 14.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = RhTokens.InkPrimary,
+                    )
+                    Text(
+                        text = "配对一次后，在手机微信底部最左边「微信」聊天页点左上角进入负一屏「小微」，不用打开小程序就能直接语音/文字控制（需微信 8.0.79+，入口随微信逐步开放）。",
+                        fontSize = 12.5.sp,
+                        color = RhTokens.InkSecondary,
+                    )
+                    Text(
+                        text = "示例：「用飞鼠遥控器打开电视上的 B 站」「把电视音量调大 3 格」「电视返回上一页」「打开 Mac 电脑的音乐」。",
+                        fontSize = 12.5.sp,
+                        color = RhTokens.Accent,
+                    )
+                }
+            }
+
             // Capabilities summary card
             Surface(
                 shape = RoundedCornerShape(16.dp),

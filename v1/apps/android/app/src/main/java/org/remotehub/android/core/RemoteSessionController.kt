@@ -28,6 +28,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -52,7 +53,9 @@ import org.remotehub.android.phoneremote.boolVal
 import org.remotehub.android.phoneremote.intVal
 import org.remotehub.android.phoneremote.objVal
 import org.remotehub.android.phoneremote.str
+import org.remotehub.android.root.RootDeviceMatcher
 import org.remotehub.android.root.RootEvdevBridge
+import org.remotehub.android.root.RootInputDevice
 import org.remotehub.android.service.BootCompletedReceiver
 import org.remotehub.android.service.RemoteAccessibilityService
 import org.remotehub.android.service.RemoteImeService
@@ -245,6 +248,9 @@ data class AndroidSessionUiState(
     val nativeCoreReady: Boolean = false,
     val rootAvailable: Boolean = false,
     val rootRunning: Boolean = false,
+    val rootUinputReady: Boolean = false,
+    val rootExclusiveGrabEnabled: Boolean = false,
+    val rootWatchedDeviceLabel: String = "",
     val accessibilityEnabled: Boolean = false,
     val batteryOptimizationIgnored: Boolean = false,
     val overlayPermissionGranted: Boolean = false,
@@ -466,6 +472,7 @@ class RemoteSessionController(
                 nativeCoreReady = NativeBridge.nativeLoaded,
                 accessibilityEnabled = RemoteAccessibilityService.instance != null,
                 remappingEnabled = bindingStore?.loadRemappingEnabled() ?: true,
+                rootExclusiveGrabEnabled = bindingStore?.loadRootExclusiveGrabEnabled() ?: false,
                 autoStartOnBoot = BootCompletedReceiver.isAutoStartOnBootEnabled(context.applicationContext),
                 remotes = loadedRemotes,
                 activeRemoteId = resolvedActive?.id,
@@ -716,7 +723,16 @@ class RemoteSessionController(
         }
         scope.launch {
             val hasRoot = RootEvdevBridge.isRootAvailable()
-            _uiState.update { it.copy(rootAvailable = hasRoot) }
+            _uiState.update {
+                it.copy(
+                    rootAvailable = hasRoot,
+                    rootRunning = RootEvdevBridge.isRunning,
+                    rootUinputReady = RootEvdevBridge.uinputAvailable,
+                )
+            }
+            if (hasRoot && bindingStore?.loadRootEnhancedEnabled() == true && !RootEvdevBridge.isRunning) {
+                toggleRootEnhancedMode(true)
+            }
         }
     }
 
@@ -829,6 +845,13 @@ class RemoteSessionController(
             )
         }
         syncAccessibilityIntercept()
+        if (RootEvdevBridge.isRunning) {
+            if (RootEvdevBridge.lastDevices.isNotEmpty()) {
+                syncRootWatchTarget(RootEvdevBridge.lastDevices)
+            } else if (_uiState.value.rootExclusiveGrabEnabled) {
+                RootEvdevBridge.requestDeviceList()
+            }
+        }
     }
 
     fun renameActiveRemote(newName: String) {
@@ -1491,18 +1514,29 @@ class RemoteSessionController(
     }
 
     fun toggleRootEnhancedMode(enable: Boolean) {
+        bindingStore?.saveRootEnhancedEnabled(enable)
         if (!enable) {
             RootEvdevBridge.stop()
-            _uiState.update { it.copy(rootRunning = false, statusMessage = "已关闭 Root 增强模式。") }
+            _uiState.update {
+                it.copy(
+                    rootRunning = false,
+                    rootUinputReady = false,
+                    rootWatchedDeviceLabel = "",
+                    statusMessage = "已关闭 Root 增强模式。",
+                )
+            }
             return
         }
         scope.launch {
             val hasRoot = RootEvdevBridge.isRootAvailable()
             if (!hasRoot) {
+                bindingStore?.saveRootEnhancedEnabled(false)
                 _uiState.update {
                     it.copy(
                         rootAvailable = false,
                         rootRunning = false,
+                        rootUinputReady = false,
+                        rootWatchedDeviceLabel = "",
                         statusMessage = "未检测到 Root 权限，将继续使用非 Root 模式。",
                     )
                 }
@@ -1510,23 +1544,136 @@ class RemoteSessionController(
             }
             val started = RootEvdevBridge.start(
                 context = context.applicationContext,
-                onKey = { trigger, down, _, _ ->
-                    if (down) handleCoreOutput(CoreFrameOutput(keys = listOf(KeyEdge(trigger, true))))
+                onKey = { trigger, scanCode, down, _, _ ->
+                    handleRootEvdevKey(trigger = trigger, scanCode = scanCode, down = down)
                 },
                 onDevices = { devs ->
-                    devs.firstOrNull()?.let { d ->
-                        RootEvdevBridge.watch(d.vendor, d.product, grab = true)
-                    }
+                    syncRootWatchTarget(devs)
+                },
+                onReady = { uinputAvail ->
+                    _uiState.update { it.copy(rootUinputReady = uinputAvail) }
                 },
                 onError = { msg ->
                     _uiState.update { it.copy(statusMessage = "Root 增强提示：$msg") }
+                },
+                onExit = { exitCode ->
+                    _uiState.update {
+                        it.copy(
+                            rootRunning = false,
+                            rootUinputReady = false,
+                            rootWatchedDeviceLabel = "",
+                            statusMessage = if (exitCode != null && exitCode != 0) {
+                                "Root 底层组件已退出（退出码 $exitCode），可重新开启。"
+                            } else {
+                                it.statusMessage
+                            },
+                        )
+                    }
                 },
             )
             _uiState.update {
                 it.copy(
                     rootAvailable = true,
                     rootRunning = started,
-                    statusMessage = if (started) "已启用 Root 内核级全键抓取与硬件注入。" else it.statusMessage,
+                    rootUinputReady = RootEvdevBridge.uinputAvailable,
+                    statusMessage = if (started) {
+                        "已启用 Root 增强模式（硬件键盘快捷键已就绪）。"
+                    } else {
+                        it.statusMessage
+                    },
+                )
+            }
+        }
+    }
+
+    fun toggleRootExclusiveGrab(enable: Boolean) {
+        bindingStore?.saveRootExclusiveGrabEnabled(enable)
+        _uiState.update { it.copy(rootExclusiveGrabEnabled = enable) }
+        if (!RootEvdevBridge.isRunning) return
+        scope.launch {
+            if (!enable) {
+                RootEvdevBridge.stopWatch()
+                _uiState.update {
+                    it.copy(
+                        rootWatchedDeviceLabel = "",
+                        statusMessage = "已关闭底层独占抓键（仅保留 Root 键盘快捷键注入）。",
+                    )
+                }
+            } else {
+                val cached = RootEvdevBridge.lastDevices
+                if (cached.isNotEmpty()) {
+                    syncRootWatchTarget(cached)
+                }
+                RootEvdevBridge.requestDeviceList()
+            }
+        }
+    }
+
+    private fun syncRootWatchTarget(devices: List<RootInputDevice>) {
+        val st = _uiState.value
+        if (!RootEvdevBridge.isRunning || !st.rootExclusiveGrabEnabled) {
+            RootEvdevBridge.stopWatch()
+            if (st.rootWatchedDeviceLabel.isNotEmpty()) {
+                _uiState.update { it.copy(rootWatchedDeviceLabel = "") }
+            }
+            return
+        }
+        val target = RootDeviceMatcher.selectTargetDevice(st.activeRemote, devices)
+        if (target != null) {
+            RootEvdevBridge.watch(target.vendor, target.product, grab = true)
+            val label = target.name.ifBlank { "%04X:%04X".format(target.vendor, target.product) }
+            _uiState.update {
+                it.copy(
+                    rootWatchedDeviceLabel = label,
+                    statusMessage = "已独占接管「$label」的底层按键。",
+                )
+            }
+        } else {
+            RootEvdevBridge.stopWatch()
+            _uiState.update {
+                it.copy(
+                    rootWatchedDeviceLabel = "",
+                    statusMessage = "Root 快捷键已就绪；未匹配到当前遥控器的独占设备，避免误拦截其他键鼠。",
+                )
+            }
+        }
+    }
+
+    private fun handleRootEvdevKey(trigger: String, scanCode: Int, down: Boolean) {
+        val svc = RemoteAccessibilityService.instance
+        val st = _uiState.value
+        if (st.probeMode || st.learningMode || st.photoLearningMode) {
+            if (down) {
+                handleLearnedPhysicalKey(keyCode = 0, scanCode = scanCode, trigger = trigger)
+            }
+            return
+        }
+        val cursorKc = hidTriggerToCursorKeyCode(trigger)
+        if (cursorKc == KeyEvent.KEYCODE_BACK && svc?.isHudVisible() == true) {
+            if (down) svc.hideHudOverlay()
+            return
+        }
+        val nineKc = hidTriggerToNineKeyKeyCode(trigger)
+        if (nineKc != 0 && svc != null && svc.handleSyntheticNineKey(nineKc, down)) {
+            return
+        }
+        if (cursorKc != 0 && svc != null && svc.handleSyntheticBoxNavKey(cursorKc, down)) {
+            return
+        }
+        if (cursorKc != 0 && svc != null && svc.handleSyntheticCursorKey(cursorKc, down)) {
+            return
+        }
+        if (!st.remappingEnabled) return
+        val binding = st.bindings.firstOrNull { it.matchesKey(0, scanCode, trigger) }
+        if (binding != null && shouldSuppressBinding(st, binding)) {
+            handleGestureEdge(binding, down)
+        } else if (down) {
+            val name = AndroidKeyCatalog.friendlyKeyName(0, scanCode, trigger)
+            _uiState.update {
+                it.copy(
+                    keyReady = true,
+                    lastKeyAction = "未录入按键：$name",
+                    statusMessage = "收到按键「$name」（可在照片学键模式中录入）",
                 )
             }
         }
@@ -1905,6 +2052,42 @@ class RemoteSessionController(
                     val committed = svc?.commitTextToFocusedInput(spec.param, sendEnter = spec.sendEnter) == true
                     if (!committed) {
                         RemoteImeService.commitDirectText(spec.param, sendEnter = spec.sendEnter)
+                    }
+                }
+            }
+            AndroidKeyAction.KEY_COMBO -> {
+                val tokens = AndroidKeyComboCatalog.parseTokens(spec.param)
+                if (tokens.isNotEmpty()) {
+                    val pretty = AndroidKeyComboCatalog.displayLabel(spec.param)
+                    if (RootEvdevBridge.isRunning && RootEvdevBridge.uinputAvailable) {
+                        scope.launch(Dispatchers.IO) {
+                            val ok = RootEvdevBridge.tapKeys(tokens)
+                            if (!ok) {
+                                _uiState.update {
+                                    it.copy(statusMessage = "发送快捷键「$pretty」失败，请确认 Root 增强模式正常运行。")
+                                }
+                            }
+                        }
+                    } else {
+                        val fallback = AndroidKeyComboCatalog.nonRootClipboardFallback(tokens)
+                        val handled = when (fallback) {
+                            "copy" -> svc?.performFocusedNodeAction(AccessibilityNodeInfo.ACTION_COPY) == true
+                            "paste" -> svc?.performFocusedNodeAction(AccessibilityNodeInfo.ACTION_PASTE) == true
+                            "cut" -> svc?.performFocusedNodeAction(AccessibilityNodeInfo.ACTION_CUT) == true
+                            "select_all" -> svc?.selectAllInFocusedInput() == true
+                            else -> false
+                        }
+                        if (!handled) {
+                            _uiState.update {
+                                it.copy(
+                                    statusMessage = if (it.rootAvailable) {
+                                        "快捷键「$pretty」需要先在「设置 → 高级（已检测到 Root）」开启 Root 增强模式。"
+                                    } else {
+                                        "快捷键「$pretty」需要已 Root 设备开启「Root 增强模式」才能发送给系统。"
+                                    },
+                                )
+                            }
+                        }
                     }
                 }
             }

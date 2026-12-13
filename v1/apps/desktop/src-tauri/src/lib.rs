@@ -1453,7 +1453,7 @@ fn hud_report_size(app: AppHandle, kind: String, width: f64, height: f64) {
     }
 }
 
-fn emit_notifications(app: &AppHandle, notes: Vec<UiNotification>) {
+fn dispatch_notifications_sync(app: &AppHandle, notes: Vec<UiNotification>) {
     for note in notes {
         if let UiNotification::HudChanged(ref snap) = note {
             sync_hud_window(app, snap);
@@ -1473,6 +1473,37 @@ fn emit_notifications(app: &AppHandle, notes: Vec<UiNotification>) {
         if library_changed {
             refresh_tray_menu(app);
         }
+    }
+}
+
+/// Decouple UI notification delivery (HUD WebView lazy-recreation, AX anchor lookup, Tauri event
+/// emission, tray refresh) from hardware collector threads (macOS `helper_ipc`, Windows/Linux
+/// `usb_0416`, BLE/HID). Rebuilding a WebView after low-memory idle release can take >2s on Intel
+/// Macs or loaded Windows machines; running notifications on a dedicated FIFO worker guarantees
+/// collector sockets keep draining without hitting IPC write timeouts.
+fn ui_notifier_tx() -> &'static std::sync::mpsc::Sender<(AppHandle, Vec<UiNotification>)> {
+    static TX: OnceLock<std::sync::mpsc::Sender<(AppHandle, Vec<UiNotification>)>> =
+        OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<(AppHandle, Vec<UiNotification>)>();
+        let _ = thread::Builder::new()
+            .name("remotehub-ui-notifier".to_string())
+            .spawn(move || {
+                while let Ok((app, notes)) = rx.recv() {
+                    dispatch_notifications_sync(&app, notes);
+                }
+            });
+        tx
+    })
+}
+
+fn emit_notifications(app: &AppHandle, notes: Vec<UiNotification>) {
+    if notes.is_empty() {
+        return;
+    }
+    if ui_notifier_tx().send((app.clone(), notes)).is_err() {
+        // Fallback only if worker thread unexpectedly exited.
+        eprintln!("[10RemoteHub] ui-notifier channel closed");
     }
 }
 

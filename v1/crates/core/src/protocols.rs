@@ -23,12 +23,14 @@ pub const FIBER0D_PAIR: (u16, u16) = (0x0416, 0x0300);
 pub const FIBER0D_VERIFIED_FIRMWARE: &str = "FIBER0D_U_R01_592_34516";
 pub const FIBER0D_REPORT_MAP_SHA256: &str =
     "733334cbea2e5bd20b281552735c580b8e3aae1987001eb08c7be841581000a3";
-/// Issue #20 (`CMZDB30_B304_1601_R01_11588`): 452-byte Report Map declaring `0xF8`/`0xF9`/
-/// `0xFB`/`0xFC` as 255 bytes (`95 FF 75 08`) while over-the-air notifications remain 20 bytes,
-/// with an independent frame counter in `third[14..16]`, zeros in `third[16..20]`, and `hid:7:62`
-/// (`0x3E`) reported for the voice key on the keyboard report.
+/// Issue #20 (`CMZDB30_B304_1601_R01_11588`): 224-byte Report Map whose `0xF8`/`0xF9`/`0xFB`/
+/// `0xFC` vendor reports are declared at 255 bytes (`95 FF 75 08`) while every over-the-air
+/// notification stays 20 bytes, with an independent frame counter in `third[14..16]`, zeros in
+/// `third[16..20]`, and `hid:7:62` (`0x3E`) reported for the voice key on the keyboard report.
+/// The hash is over these 224 bytes as they come off GATT `0x2A4B` — not over their hex text,
+/// which hashes to `034a5f90…` and never matches.
 pub const FIBER0D_WIDE_REPORT_MAP_SHA256: &str =
-    "236b8cc1d4c0f1d3102f48ebd9b4b600f71bc387994084d2b1e9eb4d970ee024";
+    "11ca1f4c183a4fad56405e8226511b271027c9e8ec161bba2f3d1caf8e0fc797";
 pub const FIBER0D_KNOWN_REPORT_MAP_SHA256S: [&str; 3] = [
     FIBER0D_REPORT_MAP_SHA256,
     // Issue #18 (`XFRSD806_B304_1301_R01_11477`): identical to the verified map except
@@ -273,6 +275,28 @@ fn is_fiber0d_software_revision(firmware: &str) -> bool {
     fw.len() >= 8 && !fw.eq_ignore_ascii_case("BLE5.0") && fw.contains('_')
 }
 
+/// The Issue #20 batch declares its four vendor reports at 255 bytes while every notification on
+/// the air is 20 bytes, so `has_fiber0d_report_structure` (which insists on a 20-byte `0xF8` and
+/// `0xFC`) rejects every map of this family. Accept them on the layout they do share: report ids,
+/// a Consumer Control collection, and all four vendor reports wider than one 20-byte packet.
+/// Preferring structure over a hash keeps sibling firmware variants working without a new constant.
+pub fn has_fiber0d_wide_report_structure(report_map: &[u8]) -> bool {
+    let Ok(hid) = HidReports::parse(report_map) else {
+        return false;
+    };
+    const WIDE_REPORTS: [u8; 4] = [
+        FIBER0D_VOICE_KEY_REPORT,
+        FIBER0D_VOICE_STATUS_REPORT,
+        FIBER0D_VOICE_COMMAND_REPORT,
+        FIBER0D_VOICE_FRAME_REPORT,
+    ];
+    hid.has_ids
+        && hid.collections.contains(&(12, 1))
+        && WIDE_REPORTS
+            .iter()
+            .all(|id| hid.input_report_bits(*id).is_some_and(|bits| bits > 20 * 8))
+}
+
 /// Match verified and structurally compatible `0416:0300` FIBER0D firmware variants:
 /// requires a real Software Revision String (0x2A28, not generic `"BLE5.0"`) plus either
 /// a known verified Report Map hash or the exact FIBER0D vendor voice report layout
@@ -284,6 +308,7 @@ pub fn is_verified_fiber0d(firmware: &str, report_map: &[u8]) -> bool {
     let hash = sha256_hex(report_map);
     FIBER0D_KNOWN_REPORT_MAP_SHA256S.contains(&hash.as_str())
         || has_fiber0d_report_structure(report_map)
+        || has_fiber0d_wide_report_structure(report_map)
 }
 
 /// Pad a USB `0416:0602` vendor command prefix to a 64-byte interrupt OUT frame.
@@ -663,6 +688,12 @@ impl Usb0416VoiceSession {
                 self.deadline_ms = now_ms.saturating_add(USB_0416_HANDSHAKE_TIMEOUT_MS);
                 return ev;
             }
+            if self.variant == Usb0416Variant::Pid0602 {
+                // XFDA400_B firmware re-enumerates (USB hard reset) ~0.87s after an unacknowledged
+                // `01 82 03 ... 01 00 78` packet (e.g. button bounce or rapid re-press while busy).
+                // ACK it immediately without disturbing the active voice session state.
+                ev.commands.push(pad_usb_0416_frame(&[0x01, 0x82, 0x01, 0x00]));
+            }
             return ev;
         }
 
@@ -923,7 +954,8 @@ impl Fiber0dSession {
             return Err(ProtocolError::UnverifiedFiber0d);
         }
         let hid = HidReports::parse(report_map)?;
-        let lenient_tail = sha256_hex(report_map) == FIBER0D_WIDE_REPORT_MAP_SHA256;
+        let lenient_tail = sha256_hex(report_map) == FIBER0D_WIDE_REPORT_MAP_SHA256
+            || has_fiber0d_wide_report_structure(report_map);
         Ok(Self {
             hid,
             use_remote_mic,
@@ -1979,6 +2011,90 @@ mod round1_voice_toggle_tests {
         assert_eq!(sw.voice, Some(false));
         assert_eq!(sw.commands, vec![vec![0x00]]);
         assert!(!s.active && !s.ending);
+    }
+
+    /// The real map has to pass the same path the app uses at connect time — `is_verified_fiber0d`
+    /// → `select_ble_voice_protocol` → `Fiber0dSession::new` — not a hand-built session, otherwise
+    /// a wrong hash constant stays invisible while the device is still rejected in the field.
+    #[test]
+    fn fiber0d_issue20_real_map_is_accepted_end_to_end() {
+        let map = cmzdb30_wide_report_map();
+        let firmware = "CMZDB30_B304_1601_R01_11588";
+
+        // The constant must be the hash of the raw GATT bytes, so the known-hash path also hits.
+        assert_eq!(sha256_hex(&map), FIBER0D_WIDE_REPORT_MAP_SHA256);
+        // The 20-byte layout check alone cannot match this map, so the wide layout must carry it.
+        assert!(!has_fiber0d_report_structure(&map));
+        assert!(has_fiber0d_wide_report_structure(&map));
+        assert!(is_verified_fiber0d(firmware, &map));
+        assert_eq!(
+            select_ble_voice_protocol(&BleVoiceFingerprint {
+                firmware: firmware.to_string(),
+                report_map: map.to_vec(),
+                atv_voice_service: false,
+                notifying_non_input_reports: BTreeSet::new(),
+            }),
+            Some(VoiceProtocolId::Fiber0d)
+        );
+
+        // Derived from the map, not passed in: this is the regression the wire test cannot see.
+        let mut s = Fiber0dSession::new(firmware, &map, true).expect("wide map is accepted");
+        assert!(s.lenient_tail, "wide map must select the lenient tail check");
+
+        let mut key_pkt = [0u8; 20];
+        key_pkt[..3].copy_from_slice(&[0x82, 0x03, 0x01]);
+        let opened = s.feed(FIBER0D_VOICE_KEY_REPORT, &key_pkt);
+        assert_eq!(opened.voice, Some(true));
+
+        // Three real 0xFC notifications of frame seq 0x001A, captured from this firmware. The tail
+        // is the Issue #20 shape: `second[16..20]` is payload, `third[14..16]` is an independent
+        // counter (0x001B) and `third[16..20]` is zero.
+        let packets: [[u8; 20]; 3] = [
+            [
+                0x1A, 0x00, 0x00, 0x00, 0xA5, 0x59, 0xB2, 0x85, 0xD0, 0x4D, 0x3A, 0x1C, 0x18, 0xF0,
+                0x94, 0xBA, 0x2C, 0x3A, 0x07, 0xEF,
+            ],
+            [
+                0x1A, 0x00, 0x01, 0x00, 0x7E, 0x90, 0x68, 0xC5, 0x35, 0xF5, 0x7B, 0xF8, 0x15, 0x62,
+                0x2A, 0x04, 0x82, 0x99, 0x98, 0x18,
+            ],
+            [
+                0x1A, 0x00, 0x02, 0x00, 0xC0, 0x7D, 0x7E, 0x78, 0x01, 0xCC, 0xE9, 0xBB, 0x00, 0x00,
+                0x1B, 0x00, 0x00, 0x00, 0x00, 0x00,
+            ],
+        ];
+        let mut pcm = 0usize;
+        let mut drops = 0u32;
+        for packet in packets {
+            let events = s.feed(FIBER0D_VOICE_FRAME_REPORT, &packet);
+            pcm += events.pcm_16k.len();
+            drops += events.dropped_frames;
+        }
+        assert_eq!(pcm, 640, "one G.722.1 frame is 320 samples of 16-bit PCM");
+        assert_eq!(drops, 0);
+        assert_eq!(s.fragment_errors(), 0);
+    }
+
+    /// The Issue #20 Report Map exactly as read from GATT `0x2A4B` (224 bytes).
+    fn cmzdb30_wide_report_map() -> [u8; 224] {
+        [
+            0x05, 0x01, 0x09, 0x06, 0xA1, 0x01, 0x85, 0x01, 0x05, 0x07, 0x19, 0xE0, 0x29, 0xE7,
+            0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x08, 0x81, 0x02, 0x95, 0x01, 0x75, 0x08,
+            0x81, 0x01, 0x95, 0x05, 0x75, 0x01, 0x05, 0x08, 0x19, 0x01, 0x29, 0x05, 0x91, 0x02,
+            0x95, 0x01, 0x75, 0x03, 0x91, 0x01, 0x95, 0x06, 0x75, 0x08, 0x15, 0x00, 0x25, 0xFF,
+            0x05, 0x07, 0x19, 0x00, 0x29, 0xFF, 0x81, 0x00, 0xC0, 0x05, 0x01, 0x09, 0x02, 0xA1,
+            0x01, 0x85, 0x02, 0x09, 0x01, 0xA1, 0x00, 0x05, 0x09, 0x19, 0x01, 0x29, 0x03, 0x15,
+            0x00, 0x25, 0x01, 0x95, 0x03, 0x75, 0x01, 0x81, 0x02, 0x95, 0x01, 0x75, 0x05, 0x81,
+            0x01, 0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7F, 0x75,
+            0x08, 0x95, 0x03, 0x81, 0x06, 0xC0, 0xC0, 0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85,
+            0x03, 0x19, 0x00, 0x2A, 0x9C, 0x02, 0x15, 0x00, 0x26, 0x9C, 0x02, 0x95, 0x01, 0x75,
+            0x10, 0x81, 0x00, 0xC0, 0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0xFC, 0x95, 0xFF,
+            0x75, 0x08, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x81, 0x00, 0xC0, 0x05, 0x0C, 0x09, 0x01,
+            0xA1, 0x01, 0x85, 0xFB, 0x95, 0xFF, 0x75, 0x08, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x81,
+            0x00, 0xC0, 0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01, 0x85, 0xF9, 0x95, 0xFF, 0x75, 0x08,
+            0x15, 0x00, 0x26, 0xFF, 0x00, 0x81, 0x00, 0xC0, 0x05, 0x0C, 0x09, 0x01, 0xA1, 0x01,
+            0x85, 0xF8, 0x95, 0xFF, 0x75, 0x08, 0x15, 0x00, 0x26, 0xFF, 0x00, 0x81, 0x00, 0xC0,
+        ]
     }
 
     /// Issue #20 (`CMZDB30_B304_1601_R01_11588`): 3rd fragment carries an independent counter in

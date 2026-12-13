@@ -119,6 +119,7 @@ import org.remotehub.android.core.AndroidHoldPointPolicy
 import org.remotehub.android.core.AndroidKeyAction
 import org.remotehub.android.core.AndroidKeyBinding
 import org.remotehub.android.core.AndroidKeyCatalog
+import org.remotehub.android.core.AndroidKeyComboCatalog
 import org.remotehub.android.core.AndroidRemotePhotoStore
 import org.remotehub.android.core.UiElementSelector
 import org.remotehub.android.core.AndroidRemoteProfile
@@ -468,6 +469,7 @@ class MainActivity : ComponentActivity() {
                     onTryLocalAdbAccessibility = { onDone -> session.enableAccessibilityViaLocalAdbAsync(onDone) },
                     onOpenDeviceSystemSettings = { openDeviceSystemSettings(this) },
                     onToggleRoot = { session.toggleRootEnhancedMode(it) },
+                    onToggleRootExclusiveGrab = { session.toggleRootExclusiveGrab(it) },
                     onToggleCursorMode = { session.toggleCursorModeFromUi() },
                     onToggleBoxNavMode = { session.toggleBoxNavModeFromUi() },
                     onSetCursorSpeedLevel = { session.setCursorSpeedLevel(it) },
@@ -715,6 +717,7 @@ private fun RemoteHubApp(
     onTryLocalAdbAccessibility: ((LocalAdbActivator.ActivationOutcome) -> Unit) -> Unit,
     onOpenDeviceSystemSettings: () -> Unit,
     onToggleRoot: (Boolean) -> Unit,
+    onToggleRootExclusiveGrab: (Boolean) -> Unit,
     onToggleCursorMode: () -> Boolean,
     onToggleBoxNavMode: () -> Boolean,
     onSetCursorSpeedLevel: (Int) -> Unit,
@@ -898,6 +901,7 @@ private fun RemoteHubApp(
                 onToggleRemapping = onToggleRemapping,
                 onToggleAutoStartOnBoot = onToggleAutoStartOnBoot,
                 onToggleRoot = onToggleRoot,
+                onToggleRootExclusiveGrab = onToggleRootExclusiveGrab,
                 onSetCursorSpeedLevel = onSetCursorSpeedLevel,
                 onOpenAccessibilityGuide = { showAccessibilityGuide = true },
                 onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations,
@@ -983,6 +987,7 @@ private fun RemoteHubApp(
                             onToggleRemapping = onToggleRemapping,
                             onToggleAutoStartOnBoot = onToggleAutoStartOnBoot,
                             onToggleRoot = onToggleRoot,
+                            onToggleRootExclusiveGrab = onToggleRootExclusiveGrab,
                             onSetCursorSpeedLevel = onSetCursorSpeedLevel,
                             onOpenAccessibilityGuide = { showAccessibilityGuide = true },
                             onRequestIgnoreBatteryOptimizations = onRequestIgnoreBatteryOptimizations,
@@ -2425,6 +2430,7 @@ private fun plainCalloutActionLabel(spec: AndroidActionSpec): String = when (spe
     AndroidKeyAction.OPEN_URL -> "打开 ${spec.paramLabel.ifBlank { "网页" }}"
     AndroidKeyAction.NINE_KEY_TOGGLE -> "九键拼音输入"
     AndroidKeyAction.TYPE_TEXT -> "输入「${spec.param.take(6)}」"
+    AndroidKeyAction.KEY_COMBO -> AndroidKeyComboCatalog.displayLabel(spec.param).ifBlank { "快捷键" }
     AndroidKeyAction.VOICE_HOLD -> "按住语音输入"
     AndroidKeyAction.MACRO -> {
         if (spec.paramLabel.isNotBlank()) {
@@ -3541,6 +3547,7 @@ private fun SettingsTab(
     onToggleRemapping: (Boolean) -> Unit,
     onToggleAutoStartOnBoot: (Boolean) -> Unit,
     onToggleRoot: (Boolean) -> Unit,
+    onToggleRootExclusiveGrab: (Boolean) -> Unit,
     onSetCursorSpeedLevel: (Int) -> Unit,
     onOpenAccessibilityGuide: () -> Unit,
     onRequestIgnoreBatteryOptimizations: () -> Unit,
@@ -3846,11 +3853,34 @@ private fun SettingsTab(
             GroupedListSurface {
                 Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
                     SettingToggleRow(
-                        title = "底层独占增强模式",
-                        subtitle = "拦截连系统无障碍也收不到的特殊遥控器按键（含 Home 键）",
+                        title = "Root 增强模式（硬件快捷键与底层控制）",
+                        subtitle = when {
+                            state.rootRunning && state.rootUinputReady ->
+                                "已运行 · 硬件键盘快捷键已就绪（首次触发会创建虚拟键盘；若屏幕键盘被隐藏，可在系统「实体键盘」设置中打开「显示屏幕键盘」）"
+                            state.rootRunning ->
+                                "已运行 · 当前系统内核未开放虚拟键盘通道，暂仅支持底层抓键"
+                            else ->
+                                "支持遥控器发送 Ctrl+W（三星 DeX 切换）、Ctrl+C/V 等系统级键盘快捷键，开启后重启自动保持"
+                        },
                         checked = state.rootRunning,
                         onCheckedChange = onToggleRoot,
                     )
+                    if (state.rootRunning || state.rootExclusiveGrabEnabled) {
+                        HorizontalDivider(color = RhTokens.Divider, thickness = 0.75.dp)
+                        SettingToggleRow(
+                            title = "底层独占抓键（拦截 Home 等特殊键）",
+                            subtitle = when {
+                                state.rootRunning && state.rootExclusiveGrabEnabled && state.rootWatchedDeviceLabel.isNotBlank() ->
+                                    "已独占接管「${state.rootWatchedDeviceLabel}」的底层按键（切换遥控器时自动跟随）"
+                                state.rootRunning && state.rootExclusiveGrabEnabled ->
+                                    "等待匹配当前遥控器（只接管当前选中的遥控器，不会误拦其他键鼠）"
+                                else ->
+                                    "按需开启：仅独占当前选中的遥控器，用于拦截系统无障碍收不到的 Home / 厂商键"
+                            },
+                            checked = state.rootExclusiveGrabEnabled,
+                            onCheckedChange = onToggleRootExclusiveGrab,
+                        )
+                    }
                 }
             }
         }

@@ -395,15 +395,20 @@ mod native_uinput {
         value: i32,
     }
 
+    pub(super) fn open_uinput_file() -> Result<File, std::io::Error> {
+        fs::OpenOptions::new()
+            .write(true)
+            .open("/dev/uinput")
+            .or_else(|_| fs::OpenOptions::new().write(true).open("/dev/misc/uinput"))
+    }
+
     pub struct UinputDevice {
         file: File,
     }
 
     impl UinputDevice {
         pub fn open() -> Result<Self, String> {
-            let file = fs::OpenOptions::new()
-                .write(true)
-                .open("/dev/uinput")
+            let file = open_uinput_file()
                 .map_err(|e| format!("无法打开 /dev/uinput（请确认已安装 udev 规则或具备权限）：{e}"))?;
             let fd = file.as_raw_fd();
             unsafe {
@@ -455,7 +460,10 @@ mod native_uinput {
                     ));
                 }
             }
-            // Brief settle so udev / compositor notices the virtual input device.
+            // Brief settle so udev / compositor (or Android EventHub) notices the virtual keyboard.
+            #[cfg(target_os = "android")]
+            thread::sleep(Duration::from_millis(150));
+            #[cfg(not(target_os = "android"))]
             thread::sleep(Duration::from_millis(60));
             Ok(Self { file })
         }
@@ -545,7 +553,7 @@ impl UinputInjector {
     pub fn is_available() -> bool {
         #[cfg(any(target_os = "linux", target_os = "android"))]
         {
-            fs::OpenOptions::new().write(true).open("/dev/uinput").is_ok()
+            native_uinput::open_uinput_file().is_ok()
         }
         #[cfg(not(any(target_os = "linux", target_os = "android")))]
         {
@@ -673,9 +681,10 @@ impl UinputInjector {
                 );
             }
             let dev = guard.as_mut().unwrap();
+            let hold_ms = if cfg!(target_os = "android") { 25 } else { 12 };
             dispatch_tap_edges(
                 &codes,
-                || thread::sleep(Duration::from_millis(12)),
+                || thread::sleep(Duration::from_millis(hold_ms)),
                 |code, is_down| dev.key_event(code, is_down),
             )
             .map_err(UinputError::PartialWrite)

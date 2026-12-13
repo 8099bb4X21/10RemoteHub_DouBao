@@ -892,6 +892,29 @@ export function PhoneRemoteView({
                 }
               />
             </SettingCard>
+
+            <SettingCard
+              title={tr("微信 AI 助手「小微」语音遥控", 'WeChat AI "Xiaowei" Voice Control')}
+              caption={tr(
+                "扫码配对后，在手机微信底部最左边「微信」聊天页，点左上角进入负一屏「小微」，不用打开小程序就能一句话操控电脑（需微信 8.0.79+，入口随微信逐步开放）。",
+                'After pairing, tap the top-left corner of WeChat\'s Chats tab to open the built-in "Xiaowei" AI assistant and control this PC by voice or text (WeChat 8.0.79+, rolling out gradually).'
+              )}
+            >
+              <div style={{ display: "flex", flexDirection: "column", gap: 6, fontSize: 12.5, lineHeight: 1.55, color: "var(--text-secondary)" }}>
+                <div>
+                  {tr(
+                    "试试这样说：「用飞鼠遥控器打开 Mac 电脑的音乐」「把 Windows 电脑音量调大 2 格」「把 PPT 往后翻 2 页」「读一下电脑剪贴板并翻译」。",
+                    'Examples: "Open Music on my Mac via Squirrel Remote", "Turn up Windows volume by 2", "Next 2 PPT slides", "Read and translate my PC clipboard".'
+                  )}
+                </div>
+                <div style={{ color: "var(--text-tertiary)" }}>
+                  {tr(
+                    "提示：想让小微一键打开电脑上的软件或文件，请先切换到上方「面板配置」将其加入可打开白名单。",
+                    'Tip: To launch desktop apps or files via Xiaowei, add them to the allowlist under "Panel Config" above first.'
+                  )}
+                </div>
+              </div>
+            </SettingCard>
           </div>
         </div>
       ) : (

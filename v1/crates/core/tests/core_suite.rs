@@ -180,8 +180,12 @@ fn usb_0416_batch_xfda400_streams_without_handshake_acks() {
     let mut s = Usb0416VoiceSession::new();
     assert_eq!(s.request_start(1000).commands.len(), 2);
     assert_eq!(s.phase(), Usb0416Phase::HandshakeStep1);
-    // The receiver's own key-down report changes nothing while the host's handshake runs.
-    assert!(s.feed_report(&[0x01, 0x82, 0x03, 0, 0, 0, 0x01], 1010).commands.is_empty());
+    // XFDA400_B requires `01 82 01 00` ACK for any `01 82 03 ... 01` press/bounce packet
+    // even while the handshake or stream is already active; otherwise the receiver triggers a
+    // USB watchdog reset ~0.87s later. The active phase must not be disturbed.
+    let ack_busy = s.feed_report(&[0x01, 0x82, 0x03, 0, 0, 0, 0x01], 1010);
+    assert_eq!(ack_busy.commands, vec![pad_usb_0416_frame(&[0x01, 0x82, 0x01, 0x00])]);
+    assert_eq!(s.phase(), Usb0416Phase::HandshakeStep1);
     // Its first audio opens the stream and immediately sends `01 01 01 00` so XFDA400_B
     // enters continuous streaming instead of stopping after its ~55-frame pre-roll; the
     // filler frame itself is not decoded.
@@ -190,6 +194,11 @@ fn usb_0416_batch_xfda400_streams_without_handshake_acks() {
     assert_eq!(ev.commands, vec![pad_usb_0416_frame(&[0x01, 0x01, 0x01, 0x00])]);
     assert_eq!(s.phase(), Usb0416Phase::Streaming);
     assert!(ev.pcm_16k.is_empty());
+    // A bounced `01 82 03 ... 01 00 78` mid-stream must also be ACKed without stopping audio.
+    let mid_bounce = s.feed_report(&[0x01, 0x82, 0x03, 0, 0, 0, 0x01, 0x00, 0x78], 1050);
+    assert_eq!(mid_bounce.commands, vec![pad_usb_0416_frame(&[0x01, 0x82, 0x01, 0x00])]);
+    assert_eq!(mid_bounce.voice, None);
+    assert_eq!(s.phase(), Usb0416Phase::Streaming);
     let mut pcm = 0;
     for (i, p) in pkts[1..].iter().enumerate() {
         let ev = s.feed_report(p, 1060 + 20 * i as u64);

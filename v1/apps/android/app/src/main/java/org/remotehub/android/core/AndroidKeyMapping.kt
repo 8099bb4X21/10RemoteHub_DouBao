@@ -60,6 +60,7 @@ enum class AndroidKeyAction(val id: String, val label: String, val shortLabel: S
     // 文本、语音与动作链
     NINE_KEY_TOGGLE("nine_key_toggle", "开关九键输入法（T9 拼音）", "九键", "进阶动作"),
     TYPE_TEXT("type_text", "输入固定文本", "文本", "进阶动作"),
+    KEY_COMBO("key_combo", "模拟键盘快捷键（需 Root）", "快捷键", "进阶动作"),
     VOICE_HOLD("voice_hold", "语音键（按住说话转文字）", "语音", "进阶动作"),
     MACRO("macro", "动作链（连续执行多步）", "宏", "进阶动作");
 
@@ -248,6 +249,10 @@ data class AndroidActionSpec(
         AndroidKeyAction.OPEN_FILE -> "打开 ${paramLabel.ifBlank { "文件" }}"
         AndroidKeyAction.OPEN_URL -> "网页 ${paramLabel.ifBlank { param.take(20) }}"
         AndroidKeyAction.TYPE_TEXT -> "输入「${param.take(12)}」${if (sendEnter) "+回车" else ""}"
+        AndroidKeyAction.KEY_COMBO -> {
+            val formatted = AndroidKeyComboCatalog.displayLabel(param)
+            if (formatted.isNotBlank()) "按键 $formatted" else "模拟键盘快捷键"
+        }
         AndroidKeyAction.CLICK_UI_ELEMENT -> paramLabel.ifBlank {
             UiElementSelector.fromJsonOrNull(param)?.friendlySummaryLabel() ?: "点击界面按钮"
         }
@@ -265,6 +270,313 @@ data class AndroidActionSpec(
             "动作链（${count} 步）"
         }
         else -> action.label
+    }
+}
+
+data class AndroidKeyComboPreset(
+    val param: String,
+    val label: String,
+    val description: String,
+)
+
+/**
+ * Proportional physical keycap entry matching Desktop's 104-key keyboard layout
+ * (0.25u grid units: main block 60 cols = 15u, nav/arrows 12 cols = 3u, numpad 16 cols = 4u).
+ */
+data class AndroidKeyboard104Key(
+    val token: String,
+    val label: String,
+    val topLabel: String = "",
+    val row: Int,
+    val colStart: Int,
+    val colSpan: Int,
+    val rowSpan: Int = 1,
+    val isModifier: Boolean = false,
+    val isAccent: Boolean = false,
+)
+
+/**
+ * Canonical 104-key keyboard-shortcut catalog for Android `KEY_COMBO` (executed via Root `uinput`
+ * hardware keyboard injection, with Accessibility clipboard fallback for Ctrl+C/V/X/A when non-Root).
+ *
+ * Every token emitted by [parseTokens] and [KEYBOARD_104_KEYS] maps 1-to-1 to
+ * `v1/crates/hal-linux/src/evdev_uinput.rs::key_name_to_evdev`.
+ */
+object AndroidKeyComboCatalog {
+    val MODIFIERS: List<Pair<String, String>> = listOf(
+        "ctrl" to "Ctrl",
+        "alt" to "Alt",
+        "shift" to "Shift",
+        "meta" to "Win / Meta",
+    )
+
+    private val ALL_MODIFIER_ORDER = listOf(
+        "ctrl", "alt", "shift", "meta",
+        "rctrl", "ralt", "rshift", "rmeta",
+    )
+
+    val PRESETS: List<AndroidKeyComboPreset> = listOf(
+        AndroidKeyComboPreset("ctrl+w", "Ctrl + W", "三星 DeX / 镜像模式切换"),
+        AndroidKeyComboPreset("ctrl+c", "Ctrl + C", "复制（未 Root 输入框内也可用）"),
+        AndroidKeyComboPreset("ctrl+v", "Ctrl + V", "粘贴（未 Root 输入框内也可用）"),
+        AndroidKeyComboPreset("ctrl+x", "Ctrl + X", "剪切（未 Root 输入框内也可用）"),
+        AndroidKeyComboPreset("ctrl+a", "Ctrl + A", "全选（未 Root 输入框内也可用）"),
+        AndroidKeyComboPreset("ctrl+z", "Ctrl + Z", "撤销"),
+        AndroidKeyComboPreset("alt+tab", "Alt + Tab", "切换窗口"),
+        AndroidKeyComboPreset("meta+d", "Win + D", "返回桌面"),
+    )
+
+    /**
+     * Complete 104-key standard physical keyboard layout (Main 74 + Nav/Arrows 13 + Numpad 17 = 104),
+     * aligned with Desktop `ShortcutRecorder.tsx::buildKeyboard104Specs`.
+     */
+    val KEYBOARD_104_KEYS: List<AndroidKeyboard104Key> = buildList {
+        // Row 0: Esc + F1..F12 + PrtSc / ScrLk / Pause (16 keys)
+        add(AndroidKeyboard104Key("esc", "Esc", row = 0, colStart = 0, colSpan = 4, isAccent = true))
+        val fGroups = listOf(8 to (1..4), 26 to (5..8), 44 to (9..12))
+        for ((startCol, range) in fGroups) {
+            range.forEachIndexed { idx, n ->
+                add(
+                    AndroidKeyboard104Key(
+                        token = "f$n",
+                        label = "F$n",
+                        row = 0,
+                        colStart = startCol + idx * 4,
+                        colSpan = 4,
+                        isAccent = startCol == 26,
+                    ),
+                )
+            }
+        }
+        add(AndroidKeyboard104Key("print_screen", "PrtSc", row = 0, colStart = 62, colSpan = 4))
+        add(AndroidKeyboard104Key("scroll_lock", "ScrLk", row = 0, colStart = 66, colSpan = 4))
+        add(AndroidKeyboard104Key("pause", "Pause", row = 0, colStart = 70, colSpan = 4))
+
+        // Row 1: Number row + Backspace + Ins/Home/PgUp + Numpad top (21 keys)
+        val numRow = listOf(
+            Triple("`", "~", "`"), Triple("1", "!", "1"), Triple("2", "@", "2"),
+            Triple("3", "#", "3"), Triple("4", "$", "4"), Triple("5", "%", "5"),
+            Triple("6", "^", "6"), Triple("7", "&", "7"), Triple("8", "*", "8"),
+            Triple("9", "(", "9"), Triple("0", ")", "0"), Triple("-", "_", "-"),
+            Triple("=", "+", "="),
+        )
+        numRow.forEachIndexed { idx, (tok, top, lbl) ->
+            add(AndroidKeyboard104Key(tok, lbl, topLabel = top, row = 1, colStart = idx * 4, colSpan = 4))
+        }
+        add(AndroidKeyboard104Key("backspace", "⌫ Back", row = 1, colStart = 52, colSpan = 8, isAccent = true))
+        add(AndroidKeyboard104Key("insert", "Ins", row = 1, colStart = 62, colSpan = 4))
+        add(AndroidKeyboard104Key("home", "Home", row = 1, colStart = 66, colSpan = 4))
+        add(AndroidKeyboard104Key("page_up", "PgUp", row = 1, colStart = 70, colSpan = 4))
+        add(AndroidKeyboard104Key("num_lock", "Num", row = 1, colStart = 76, colSpan = 4, isAccent = true))
+        add(AndroidKeyboard104Key("num_div", "/", row = 1, colStart = 80, colSpan = 4, isAccent = true))
+        add(AndroidKeyboard104Key("num_mul", "*", row = 1, colStart = 84, colSpan = 4, isAccent = true))
+        add(AndroidKeyboard104Key("num_sub", "-", row = 1, colStart = 88, colSpan = 4, isAccent = true))
+
+        // Row 2: Tab + QWERTY + [ ] \ + Del/End/PgDn + Numpad 7/8/9/+ (21 keys)
+        add(AndroidKeyboard104Key("tab", "Tab ⇥", row = 2, colStart = 0, colSpan = 6, isAccent = true))
+        listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p").forEachIndexed { idx, ch ->
+            add(AndroidKeyboard104Key(ch, ch.uppercase(), row = 2, colStart = 6 + idx * 4, colSpan = 4))
+        }
+        add(AndroidKeyboard104Key("[", "[", topLabel = "{", row = 2, colStart = 46, colSpan = 4))
+        add(AndroidKeyboard104Key("]", "]", topLabel = "}", row = 2, colStart = 50, colSpan = 4))
+        add(AndroidKeyboard104Key("\\", "\\", topLabel = "|", row = 2, colStart = 54, colSpan = 6))
+        add(AndroidKeyboard104Key("delete", "Del", row = 2, colStart = 62, colSpan = 4))
+        add(AndroidKeyboard104Key("end", "End", row = 2, colStart = 66, colSpan = 4))
+        add(AndroidKeyboard104Key("page_down", "PgDn", row = 2, colStart = 70, colSpan = 4))
+        add(AndroidKeyboard104Key("num_7", "7", row = 2, colStart = 76, colSpan = 4))
+        add(AndroidKeyboard104Key("num_8", "8", row = 2, colStart = 80, colSpan = 4))
+        add(AndroidKeyboard104Key("num_9", "9", row = 2, colStart = 84, colSpan = 4))
+        add(AndroidKeyboard104Key("num_add", "+", row = 2, colStart = 88, colSpan = 4, rowSpan = 2, isAccent = true))
+
+        // Row 3: Caps + ASDFGHJKL + ; ' Enter + Numpad 4/5/6 (16 keys)
+        add(AndroidKeyboard104Key("caps_lock", "Caps", row = 3, colStart = 0, colSpan = 7, isAccent = true))
+        listOf("a", "s", "d", "f", "g", "h", "j", "k", "l").forEachIndexed { idx, ch ->
+            add(AndroidKeyboard104Key(ch, ch.uppercase(), row = 3, colStart = 7 + idx * 4, colSpan = 4))
+        }
+        add(AndroidKeyboard104Key(";", ";", topLabel = ":", row = 3, colStart = 43, colSpan = 4))
+        add(AndroidKeyboard104Key("'", "'", topLabel = "\"", row = 3, colStart = 47, colSpan = 4))
+        add(AndroidKeyboard104Key("enter", "↩ Enter", row = 3, colStart = 51, colSpan = 9, isAccent = true))
+        add(AndroidKeyboard104Key("num_4", "4", row = 3, colStart = 76, colSpan = 4))
+        add(AndroidKeyboard104Key("num_5", "5", row = 3, colStart = 80, colSpan = 4))
+        add(AndroidKeyboard104Key("num_6", "6", row = 3, colStart = 84, colSpan = 4))
+
+        // Row 4: Shift + ZXCVBNM + , . / + RShift + Up + Numpad 1/2/3/Enter (17 keys)
+        add(AndroidKeyboard104Key("shift", "Shift", row = 4, colStart = 0, colSpan = 9, isModifier = true, isAccent = true))
+        listOf("z", "x", "c", "v", "b", "n", "m").forEachIndexed { idx, ch ->
+            add(AndroidKeyboard104Key(ch, ch.uppercase(), row = 4, colStart = 9 + idx * 4, colSpan = 4))
+        }
+        add(AndroidKeyboard104Key(",", ",", topLabel = "<", row = 4, colStart = 37, colSpan = 4))
+        add(AndroidKeyboard104Key(".", ".", topLabel = ">", row = 4, colStart = 41, colSpan = 4))
+        add(AndroidKeyboard104Key("/", "/", topLabel = "?", row = 4, colStart = 45, colSpan = 4))
+        add(AndroidKeyboard104Key("rshift", "Shift", row = 4, colStart = 49, colSpan = 11, isModifier = true, isAccent = true))
+        add(AndroidKeyboard104Key("up", "↑", row = 4, colStart = 66, colSpan = 4, isAccent = true))
+        add(AndroidKeyboard104Key("num_1", "1", row = 4, colStart = 76, colSpan = 4))
+        add(AndroidKeyboard104Key("num_2", "2", row = 4, colStart = 80, colSpan = 4))
+        add(AndroidKeyboard104Key("num_3", "3", row = 4, colStart = 84, colSpan = 4))
+        add(AndroidKeyboard104Key("num_enter", "Enter", row = 4, colStart = 88, colSpan = 4, rowSpan = 2, isAccent = true))
+
+        // Row 5: Ctrl/Win/Alt/Space/RAlt/RWin/Menu/RCtrl + Left/Down/Right + Numpad 0/. (13 keys)
+        add(AndroidKeyboard104Key("ctrl", "Ctrl", row = 5, colStart = 0, colSpan = 5, isModifier = true, isAccent = true))
+        add(AndroidKeyboard104Key("meta", "Win", row = 5, colStart = 5, colSpan = 5, isModifier = true, isAccent = true))
+        add(AndroidKeyboard104Key("alt", "Alt", row = 5, colStart = 10, colSpan = 5, isModifier = true, isAccent = true))
+        add(AndroidKeyboard104Key("space", "Space", row = 5, colStart = 15, colSpan = 25))
+        add(AndroidKeyboard104Key("ralt", "Alt", row = 5, colStart = 40, colSpan = 5, isModifier = true, isAccent = true))
+        add(AndroidKeyboard104Key("rmeta", "Win", row = 5, colStart = 45, colSpan = 5, isModifier = true, isAccent = true))
+        add(AndroidKeyboard104Key("menu", "Menu", row = 5, colStart = 50, colSpan = 5, isAccent = true))
+        add(AndroidKeyboard104Key("rctrl", "Ctrl", row = 5, colStart = 55, colSpan = 5, isModifier = true, isAccent = true))
+        add(AndroidKeyboard104Key("left", "←", row = 5, colStart = 62, colSpan = 4, isAccent = true))
+        add(AndroidKeyboard104Key("down", "↓", row = 5, colStart = 66, colSpan = 4, isAccent = true))
+        add(AndroidKeyboard104Key("right", "→", row = 5, colStart = 70, colSpan = 4, isAccent = true))
+        add(AndroidKeyboard104Key("num_0", "0", row = 5, colStart = 76, colSpan = 8))
+        add(AndroidKeyboard104Key("num_dec", ".", row = 5, colStart = 84, colSpan = 4))
+    }
+
+    private val KEYBOARD_104_TOKEN_ORDER: List<String> = KEYBOARD_104_KEYS.map { it.token }
+
+    private val VALID_NON_MODIFIER_KEYS: Set<String> = buildSet {
+        for (c in 'a'..'z') add(c.toString())
+        for (d in '0'..'9') add(d.toString())
+        for (n in 1..24) add("f$n")
+        for (d in 0..9) add("num_$d")
+        addAll(
+            listOf(
+                "-", "=", "[", "]", ";", "'", "`", "\\", ",", ".", "/",
+                "esc", "backspace", "tab", "enter", "space", "caps_lock",
+                "home", "up", "page_up", "left", "right", "end", "down", "page_down",
+                "insert", "delete", "print_screen", "scroll_lock", "pause", "menu",
+                "num_lock", "num_div", "num_mul", "num_sub", "num_add", "num_enter", "num_dec",
+                "mute", "volume_down", "volume_up", "back", "forward",
+                "next_track", "play_pause", "previous_track",
+            ),
+        )
+    }
+
+    private fun canonicalizeToken(raw: String): String? {
+        val lower = raw.trim().lowercase()
+        if (lower.isEmpty()) return null
+        val mapped = when (lower) {
+            "ctrl", "control", "lctrl" -> "ctrl"
+            "rctrl" -> "rctrl"
+            "alt", "option", "lalt" -> "alt"
+            "ralt" -> "ralt"
+            "shift", "lshift" -> "shift"
+            "rshift" -> "rshift"
+            "meta", "win", "cmd", "super", "lmeta", "lcmd" -> "meta"
+            "rmeta", "rcmd", "rwin" -> "rmeta"
+            "escape" -> "esc"
+            "return" -> "enter"
+            "del" -> "delete"
+            "pageup", "pgup" -> "page_up"
+            "pagedown", "pgdn" -> "page_down"
+            "printscreen", "print", "prtsc" -> "print_screen"
+            "scrolllock", "scrlk" -> "scroll_lock"
+            "capslock", "caps" -> "caps_lock"
+            "minus" -> "-"
+            "equal" -> "="
+            "comma" -> ","
+            "period" -> "."
+            "slash" -> "/"
+            "backslash" -> "\\"
+            "semicolon" -> ";"
+            "quote" -> "'"
+            "grave" -> "`"
+            "leftbracket" -> "["
+            "rightbracket" -> "]"
+            else -> lower
+        }
+        return if (mapped in ALL_MODIFIER_ORDER || mapped in VALID_NON_MODIFIER_KEYS) mapped else null
+    }
+
+    /**
+     * Orders an arbitrary set of picked keys with modifiers first (pressed first, released last),
+     * followed by main keys in physical 104-key keyboard order.
+     */
+    fun orderSelectedKeys(tokens: Iterable<String>): List<String> {
+        val unique = LinkedHashSet<String>()
+        for (raw in tokens) {
+            canonicalizeToken(raw)?.let { unique.add(it) }
+        }
+        if (unique.isEmpty()) return emptyList()
+        val ordered = ArrayList<String>(unique.size)
+        for (mod in ALL_MODIFIER_ORDER) {
+            if (unique.remove(mod)) ordered.add(mod)
+        }
+        for (tok in KEYBOARD_104_TOKEN_ORDER) {
+            if (unique.remove(tok)) ordered.add(tok)
+        }
+        ordered.addAll(unique)
+        return ordered
+    }
+
+    fun parseTokens(raw: String): List<String> {
+        if (raw.isBlank()) return emptyList()
+        return orderSelectedKeys(raw.split('+', ' ', '\t', '\n', '\r'))
+    }
+
+    fun normalize(raw: String): String = parseTokens(raw).joinToString("+")
+
+    fun buildCombo(modifiers: Set<String>, mainKey: String): String {
+        val list = ArrayList<String>(modifiers.size + 1)
+        list.addAll(modifiers)
+        if (mainKey.isNotBlank()) list.add(mainKey)
+        return orderSelectedKeys(list).joinToString("+")
+    }
+
+    fun displayToken(token: String): String = when (token) {
+        "ctrl" -> "Ctrl"
+        "rctrl" -> "右 Ctrl"
+        "alt" -> "Alt"
+        "ralt" -> "右 Alt"
+        "shift" -> "Shift"
+        "rshift" -> "右 Shift"
+        "meta" -> "Win"
+        "rmeta" -> "右 Win"
+        "esc" -> "Esc"
+        "tab" -> "Tab"
+        "enter" -> "Enter"
+        "space" -> "Space"
+        "backspace" -> "Backspace"
+        "caps_lock" -> "CapsLock"
+        "delete" -> "Delete"
+        "insert" -> "Insert"
+        "home" -> "Home"
+        "end" -> "End"
+        "page_up" -> "PgUp"
+        "page_down" -> "PgDn"
+        "print_screen" -> "PrtSc"
+        "scroll_lock" -> "ScrLk"
+        "pause" -> "Pause"
+        "menu" -> "Menu"
+        "num_lock" -> "NumLk"
+        "num_div" -> "小键盘 /"
+        "num_mul" -> "小键盘 *"
+        "num_sub" -> "小键盘 -"
+        "num_add" -> "小键盘 +"
+        "num_enter" -> "小键盘 Enter"
+        "num_dec" -> "小键盘 ."
+        "up" -> "↑"
+        "down" -> "↓"
+        "left" -> "←"
+        "right" -> "→"
+        else -> if (token.startsWith("num_") && token.length == 5) {
+            "小键盘 ${token.last()}"
+        } else {
+            token.uppercase()
+        }
+    }
+
+    fun displayLabel(raw: String): String {
+        val tokens = parseTokens(raw)
+        if (tokens.isEmpty()) return ""
+        return tokens.joinToString(" + ") { displayToken(it) }
+    }
+
+    fun nonRootClipboardFallback(tokens: List<String>): String? = when (tokens) {
+        listOf("ctrl", "c"), listOf("rctrl", "c") -> "copy"
+        listOf("ctrl", "v"), listOf("rctrl", "v") -> "paste"
+        listOf("ctrl", "x"), listOf("rctrl", "x") -> "cut"
+        listOf("ctrl", "a"), listOf("rctrl", "a") -> "select_all"
+        else -> null
     }
 }
 
@@ -359,10 +671,21 @@ data class AndroidKeyBinding(
         if (sc > 0 && scanCode > 0 && kc == keyCode) {
             return scanCode == sc
         }
+        // Root evdev reports hardware Linux scanCode (`kc == 0, sc > 0`): match bindings learned
+        // via non-Root Accessibility (`keyCode > 0, scanCode == sc`) seamlessly without re-learning.
+        if (kc == 0 && sc > 0 && scanCode > 0 && scanCode == sc) {
+            return true
+        }
         if (kc > 0 && keyCode > 0 && kc == keyCode) {
             return true
         }
         if (trig.isNotBlank() && trigger.isNotBlank() && trig == trigger) {
+            return true
+        }
+        if (trig.startsWith("ev:") && trigger == "scan:${trig.removePrefix("ev:")}") {
+            return true
+        }
+        if (trigger.startsWith("ev:") && trig == "scan:${trigger.removePrefix("ev:")}") {
             return true
         }
         return false
@@ -496,15 +819,23 @@ object AndroidKeyCatalog {
             "hid:7:79", "hid:12:69" -> "方向右"
             "hid:7:40", "hid:12:65" -> "确认 / OK"
             "hid:12:548", "hid:7:41" -> "返回键"
-            "hid:12:547" -> "主页键"
-            "hid:12:64" -> "菜单键"
+            "hid:12:547", "hid:7:74" -> "主页键"
+            "hid:12:64", "hid:7:101" -> "菜单键"
             "hid:12:233" -> "音量 +"
             "hid:12:234" -> "音量 −"
             "hid:12:226" -> "静音键"
             "hid:12:205" -> "播放 / 暂停"
+            "hid:12:181" -> "下一首"
+            "hid:12:182" -> "上一首"
             "hid:12:48" -> "电源键"
             "hid:12:156" -> "频道 +"
             "hid:12:157" -> "频道 −"
+            "hid:12:545" -> "语音 / 搜索键"
+            "hid:7:42" -> "删除键"
+            "hid:7:43" -> "Tab 键"
+            "hid:7:44" -> "空格键"
+            "hid:7:75" -> "上翻页"
+            "hid:7:78" -> "下翻页"
             "hid:7:62", "atv:voice" -> "语音键"
             "hid:7:204" -> "# 键"
             "hid:7:85" -> "* 键"
@@ -520,6 +851,8 @@ object AndroidKeyCatalog {
             "hid:7:39" -> "数字 0"
             else -> when {
                 keyCode == 0 && scanCode > 0 -> "专属按键 #$scanCode"
+                trigger.startsWith("ev:") -> "专属按键 #${trigger.removePrefix("ev:")}"
+                trigger.startsWith("scan:") -> "专属按键 #${trigger.removePrefix("scan:")}"
                 keyCode > 0 -> "按键 #$keyCode"
                 else -> trigger.ifBlank { "未知按键" }
             }
@@ -859,5 +1192,17 @@ class AndroidKeyBindingStore(context: Context) {
 
     fun saveCursorSpeedLevel(level: Int) {
         prefs.edit().putInt("cursor_speed_level", level.coerceIn(0, 2)).apply()
+    }
+
+    fun loadRootEnhancedEnabled(): Boolean = prefs.getBoolean("root_enhanced_enabled", false)
+
+    fun saveRootEnhancedEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("root_enhanced_enabled", enabled).apply()
+    }
+
+    fun loadRootExclusiveGrabEnabled(): Boolean = prefs.getBoolean("root_exclusive_grab_enabled", false)
+
+    fun saveRootExclusiveGrabEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("root_exclusive_grab_enabled", enabled).apply()
     }
 }

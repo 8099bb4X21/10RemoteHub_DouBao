@@ -1333,6 +1333,7 @@ function specPreviewText(spec) {
   if (!spec || !spec.action || spec.action === 'none') return '';
   if (spec.action === 'launch_app') return '打开 ' + (spec.paramLabel || spec.param || '应用');
   if (spec.action === 'type_text') return '输入「' + (spec.param || '…') + '」';
+  if (spec.action === 'key_combo') return '按键 ' + (spec.paramLabel || (spec.param || '快捷键').toUpperCase());
   if (spec.action === 'open_url') return '打开网页';
   return catalogLabelForAction(spec.action);
 }
@@ -1405,9 +1406,72 @@ function selectActionInEditor(actionId) {
     }
   } else if ((actionId === 'tap_point' || actionId === 'hold_point') && !next.param) {
     next.param = (actionId === 'hold_point' && editorActiveSlot !== 'Single') ? '0.90,0.50' : '0.50,0.50';
+  } else if (actionId === 'key_combo' && !next.param) {
+    next.param = 'ctrl+w';
+    next.paramLabel = 'Ctrl + W';
   }
   editingBinding[f] = next;
   renderBindingEditorModal();
+}
+
+function formatWebKeyComboLabel(raw) {
+  const names = {
+    ctrl:'Ctrl', rctrl:'右 Ctrl', alt:'Alt', ralt:'右 Alt', shift:'Shift', rshift:'右 Shift',
+    meta:'Win', rmeta:'右 Win', esc:'Esc', tab:'Tab', enter:'Enter', space:'Space',
+    backspace:'Backspace', delete:'Delete', insert:'Insert', home:'Home', end:'End',
+    page_up:'PgUp', page_down:'PgDn', print_screen:'PrtSc', scroll_lock:'ScrLk',
+    pause:'Pause', caps_lock:'CapsLock', menu:'Menu',
+    num_lock:'NumLk', num_div:'小键盘 /', num_mul:'小键盘 *', num_sub:'小键盘 -',
+    num_add:'小键盘 +', num_enter:'小键盘 Enter', num_dec:'小键盘 .',
+    up:'↑', down:'↓', left:'←', right:'→'
+  };
+  const toks = (raw || '').split('+').map(s => s.trim().toLowerCase()).filter(Boolean);
+  return toks.map(k => names[k] || (k.startsWith('num_') && k.length === 5 ? ('小键盘 ' + k.slice(4)) : k.toUpperCase())).join(' + ');
+}
+
+function setWebKeyComboParam(val) {
+  updateActiveSlotParam(val, formatWebKeyComboLabel(val));
+}
+
+function toggleWebKeyboardKey(tok) {
+  if (!editingBinding || !tok) return;
+  const spec = getEditorSlotSpec(editorActiveSlot);
+  const modOrder = ['ctrl','alt','shift','meta','rctrl','ralt','rshift','rmeta'];
+  const raw = (spec.param || '').split('+').map(s => s.trim().toLowerCase()).filter(Boolean);
+  const set = new Set(raw);
+  if (set.has(tok)) set.delete(tok); else set.add(tok);
+  const mods = modOrder.filter(m => set.has(m));
+  const rest = Array.from(set).filter(k => modOrder.indexOf(k) < 0);
+  const ordered = mods.concat(rest);
+  const joined = ordered.join('+');
+  spec.param = joined;
+  spec.paramLabel = formatWebKeyComboLabel(joined);
+  renderBindingEditorModal();
+}
+
+let webKb104Open = false;
+function buildWebKeyboard104Html(selectedSet) {
+  const rows = [
+    [['esc','Esc',0,4,1],['f1','F1',8,4],['f2','F2',12,4],['f3','F3',16,4],['f4','F4',20,4],['f5','F5',26,4,1],['f6','F6',30,4,1],['f7','F7',34,4,1],['f8','F8',38,4,1],['f9','F9',44,4],['f10','F10',48,4],['f11','F11',52,4],['f12','F12',56,4],['print_screen','PrtSc',62,4],['scroll_lock','ScrLk',66,4],['pause','Pause',70,4]],
+    [['`','`',0,4],['1','1',4,4],['2','2',8,4],['3','3',12,4],['4','4',16,4],['5','5',20,4],['6','6',24,4],['7','7',28,4],['8','8',32,4],['9','9',36,4],['0','0',40,4],['-','-',44,4],['=','=',48,4],['backspace','⌫ Back',52,8,1],['insert','Ins',62,4],['home','Home',66,4],['page_up','PgUp',70,4],['num_lock','Num',76,4,1],['num_div','/',80,4,1],['num_mul','*',84,4,1],['num_sub','-',88,4,1]],
+    [['tab','Tab',0,6,1],['q','Q',6,4],['w','W',10,4],['e','E',14,4],['r','R',18,4],['t','T',22,4],['y','Y',26,4],['u','U',30,4],['i','I',34,4],['o','O',38,4],['p','P',42,4],['[','[',46,4],[']',']',50,4],['\\','\\',54,6],['delete','Del',62,4],['end','End',66,4],['page_down','PgDn',70,4],['num_7','7',76,4],['num_8','8',80,4],['num_9','9',84,4],['num_add','+',88,4,1,2]],
+    [['caps_lock','Caps',0,7,1],['a','A',7,4],['s','S',11,4],['d','D',15,4],['f','F',19,4],['g','G',23,4],['h','H',27,4],['j','J',31,4],['k','K',35,4],['l','L',39,4],[';',';',43,4],["'","'",47,4],['enter','↩ Enter',51,9,1],['num_4','4',76,4],['num_5','5',80,4],['num_6','6',84,4]],
+    [['shift','Shift',0,9,1],['z','Z',9,4],['x','X',13,4],['c','C',17,4],['v','V',21,4],['b','B',25,4],['n','N',29,4],['m','M',33,4],[',',',',37,4],['.','.',41,4],['/','/',45,4],['rshift','Shift',49,11,1],['up','↑',66,4,1],['num_1','1',76,4],['num_2','2',80,4],['num_3','3',84,4],['num_enter','Enter',88,4,1,2]],
+    [['ctrl','Ctrl',0,5,1],['meta','Win',5,5,1],['alt','Alt',10,5,1],['space','Space',15,25],['ralt','Alt',40,5,1],['rmeta','Win',45,5,1],['menu','Menu',50,5,1],['rctrl','Ctrl',55,5,1],['left','←',62,4,1],['down','↓',66,4,1],['right','→',70,4,1],['num_0','0',76,8],['num_dec','.',84,4]]
+  ];
+  let cells = '';
+  rows.forEach((r, ri) => {
+    const gridRow = ri === 0 ? 1 : ri + 2;
+    r.forEach(k => {
+      const [tok, lbl, col, span, acc, rspan] = k;
+      const sel = selectedSet.has(tok);
+      const style = 'grid-column:' + (col + 1) + '/span ' + span + ';grid-row:' + gridRow + (rspan ? '/span ' + rspan : '') + ';height:100%;margin:0 1.5px;border-radius:6px;border:1px solid ' + (sel ? '#0062cc' : '#cbd5e1') + ';background:' + (sel ? '#0a84ff' : (acc ? '#e2e8f0' : '#fff')) + ';color:' + (sel ? '#fff' : '#0f172a') + ';font-size:11px;font-weight:600;cursor:pointer;padding:0 2px;';
+      cells += '<button type="button" style="' + style + '" data-key="' + esc(tok) + '" onclick="toggleWebKeyboardKey(this.dataset.key)">' + esc(lbl) + '</button>';
+    });
+  });
+  return '<div style="overflow-x:auto;background:#f1f5f9;border-radius:10px;padding:8px;margin:8px 0;">' +
+    '<div style="display:grid;grid-template-columns:repeat(92,9px);grid-template-rows:32px 6px repeat(5,32px);row-gap:3px;width:828px;">' + cells + '</div>' +
+    '</div>';
 }
 
 function updateActiveSlotParam(val, label) {
@@ -1467,6 +1531,23 @@ function renderBindingEditorModal() {
     paramCard.classList.remove('hidden');
     paramCard.innerHTML = '<div class="field-label" style="color:var(--blue);">要输入的固定文字</div>' +
       '<input type="text" style="width:100%;" value="' + esc(curSpec.param || '') + '" placeholder="输入要发送的文字内容" oninput="updateActiveSlotParam(this.value)" />';
+  } else if (curSpec.action === 'key_combo') {
+    paramCard.classList.remove('hidden');
+    const presets = [['ctrl+w','Ctrl+W（三星DeX）'],['ctrl+c','Ctrl+C 复制'],['ctrl+v','Ctrl+V 粘贴'],['ctrl+x','Ctrl+X 剪切'],['ctrl+a','Ctrl+A 全选'],['ctrl+z','Ctrl+Z 撤销'],['alt+tab','Alt+Tab 切窗'],['meta+d','Win+D 桌面']];
+    const selSet = new Set((curSpec.param || '').split('+').map(s => s.trim().toLowerCase()).filter(Boolean));
+    const prettyCombo = formatWebKeyComboLabel(curSpec.param || '');
+    paramCard.innerHTML = '<div class="field-label" style="color:var(--blue);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
+      '<span>键盘快捷键（系统级快捷键需开启 Root 增强模式）</span>' +
+      '<span style="display:flex;gap:6px;align-items:center;">' +
+      (selSet.size ? '<button type="button" class="act-pill" onclick="setWebKeyComboParam(\'\');renderBindingEditorModal();">清空</button>' : '') +
+      '<button type="button" class="act-pill' + (webKb104Open ? ' selected' : '') + '" onclick="webKb104Open=!webKb104Open;renderBindingEditorModal();">' + (webKb104Open ? '收起 104 键全键盘' : '展开 104 键全键盘自选') + '</button>' +
+      '</span></div>' +
+      (prettyCombo ? '<div style="font-size:12px;font-weight:700;color:var(--blue);margin:2px 0 6px;">当前组合：' + esc(prettyCombo) + '</div>' : '') +
+      (webKb104Open ? buildWebKeyboard104Html(selSet) : '') +
+      '<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px;">' +
+      presets.map(p => '<button type="button" class="act-pill' + ((curSpec.param||'').toLowerCase() === p[0] ? ' selected' : '') + '" onclick="setWebKeyComboParam(\'' + p[0] + '\');renderBindingEditorModal();">' + esc(p[1]) + '</button>').join('') +
+      '</div>' +
+      '<input type="text" style="width:100%;" value="' + esc(curSpec.param || '') + '" placeholder="例如：ctrl+w、ctrl+shift+esc、f5" oninput="setWebKeyComboParam(this.value)" />';
   } else if (curSpec.action === 'open_url') {
     paramCard.classList.remove('hidden');
     paramCard.innerHTML = '<div class="field-label" style="color:var(--blue);">要打开的网页链接</div>' +
@@ -1512,6 +1593,7 @@ function onBindingBackdropClick(ev) {
 
 function closeBindingEditor() {
   editingBinding = null;
+  webKb104Open = false;
   document.getElementById('bindingEditor').classList.add('hidden');
   const cur = currentRemote();
   if (cur && cur.hasPhoto) renderVisualRemoteCanvas(cur);

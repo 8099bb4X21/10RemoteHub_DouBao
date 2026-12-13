@@ -105,17 +105,13 @@ fn voice_command_policy(cmd: &[u8], phase: Usb0416Phase, implicit: bool) -> Voic
         [0; 4]
     };
     match p4 {
-        [0x01, 0x01, 0x00, 0x00] => VoiceCmdPolicy {
+        [0x01, 0x01, 0x00, 0x00] | [0x01, 0x82, 0x01, 0x00] => VoiceCmdPolicy {
             timeout: Duration::from_millis(VOICE_STOP_TIMEOUT_MS),
             is_keepalive: false,
             is_idle_sync: false,
         },
         [0x01, 0x0A, 0x54, 0x45] => VoiceCmdPolicy {
-            timeout: Duration::from_millis(if implicit {
-                VOICE_KEEPALIVE_IMPLICIT_TIMEOUT_MS
-            } else {
-                VOICE_DEFAULT_CMD_TIMEOUT_MS
-            }),
+            timeout: Duration::from_millis(VOICE_KEEPALIVE_IMPLICIT_TIMEOUT_MS),
             is_keepalive: true,
             is_idle_sync: false,
         },
@@ -1208,8 +1204,12 @@ mod usb_0416_diag_tests {
         assert!(ka_impl.is_keepalive);
 
         let ka_expl = voice_command_policy(&[0x01, 0x0A, 0x54, 0x45], Usb0416Phase::Streaming, false);
-        assert_eq!(ka_expl.timeout, Duration::from_millis(1000));
+        assert_eq!(ka_expl.timeout, Duration::from_millis(150));
         assert!(ka_expl.is_keepalive);
+
+        let busy_ack = voice_command_policy(&[0x01, 0x82, 0x01, 0x00], Usb0416Phase::Streaming, true);
+        assert_eq!(busy_ack.timeout, Duration::from_millis(250));
+        assert!(!busy_ack.is_keepalive && !busy_ack.is_idle_sync);
 
         let ack_impl = voice_command_policy(&[0x01, 0x01, 0x01, 0x00], Usb0416Phase::HandshakeStep1, true);
         assert_eq!(ack_impl.timeout, Duration::from_millis(150));

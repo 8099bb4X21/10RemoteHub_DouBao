@@ -54,7 +54,13 @@ fn default_true() -> bool {
 #[serde(tag = "event", rename_all = "snake_case")]
 enum RootEvent {
     Ready { uinput_available: bool },
-    Key { trigger: String, down: bool, vendor: u16, product: u16 },
+    Key {
+        trigger: String,
+        down: bool,
+        vendor: u16,
+        product: u16,
+        code: u16,
+    },
     Devices { items: Vec<DeviceSummary> },
     Ok,
     Error { message: String },
@@ -98,10 +104,10 @@ fn main() {
             raw_packet,
         } = ev
         {
-            let (vendor, product) = raw_packet
+            let (vendor, product, code) = raw_packet
                 .as_ref()
-                .map(|p| (p.vendor, p.product))
-                .unwrap_or((0, 0));
+                .map(|p| (p.vendor, p.product, p.usage.unwrap_or(0) as u16))
+                .unwrap_or((0, 0, 0));
             emit(
                 &out_cb,
                 &RootEvent::Key {
@@ -109,6 +115,7 @@ fn main() {
                     down,
                     vendor,
                     product,
+                    code,
                 },
             );
         }

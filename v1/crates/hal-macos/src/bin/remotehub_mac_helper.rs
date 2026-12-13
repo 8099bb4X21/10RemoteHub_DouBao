@@ -254,7 +254,7 @@ mod daemon {
         }
 
         let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(1500)));
         let Ok(writer_for_worker) = stream.try_clone() else {
             return;
         };

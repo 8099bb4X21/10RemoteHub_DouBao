@@ -1,5 +1,5 @@
 {
- "version": "1.1.0",
+ "version": "1.1.1",
  "files": [
   {
    "path": ".gitignore",
@@ -9,17 +9,17 @@
   {
    "path": "AI-GUIDE.en.md",
    "size": 17055,
-   "sha256": "b461bca3b9126d2dcb42d8592aecae185d6737c7defec58447c311b1e314defe"
+   "sha256": "5f7967d890e940be365244132049e8f2c191caa4d9f2c71f4578228125aaabad"
   },
   {
    "path": "AI-GUIDE.md",
    "size": 17861,
-   "sha256": "c46208e26c473d8624b0f948e1f5894af11578f631a0873f41177657ae4463ab"
+   "sha256": "dcea795f0c62b9f42167b1e4cc845cebf14f3477633002c29819f1e8b39fc29f"
   },
   {
    "path": "CHANGELOG.md",
-   "size": 54964,
-   "sha256": "1a8d9444bd573e2694bedbaa5412ef6f3d6ab7eda042472850decc4c86968fcb"
+   "size": 58874,
+   "sha256": "e3d69b5b17f6da84116946d917ea2b522f4f59e4cb02e1c6a83e314997b4e2da"
   },
   {
    "path": "CONTRIBUTING.en.md",
@@ -38,13 +38,13 @@
   },
   {
    "path": "README.en.md",
-   "size": 17904,
-   "sha256": "12bbcc8705d3a486466ebae61d9ee4f8707b4df09c347ac14c7a5db5fbac56ec"
+   "size": 18441,
+   "sha256": "5f110003df975174c306ee283fe41a3b4896808e3efb8ed9436c8d025fb78d71"
   },
   {
    "path": "README.md",
-   "size": 16189,
-   "sha256": "698fe85ad481bfe4b64cc1246d283204dbc6edeab15e1ec4e9c12095eea87181"
+   "size": 16733,
+   "sha256": "3e0d9b734452760524e0fb26a597a6c504fe66e063baca777fe41ee1bfb97ff5"
   },
   {
    "path": "SECURITY.en.md",
@@ -79,12 +79,12 @@
   {
    "path": "v1/Cargo.lock",
    "size": 27686,
-   "sha256": "96441d5b445cce0693f8f2127662eb15754b043fcdecaa39eadd47585e141800"
+   "sha256": "f7c1e7219e2adc6668b7d600af7ec789d86c6ef97acbf4a08549c7d00fd719a3"
   },
   {
    "path": "v1/Cargo.toml",
    "size": 817,
-   "sha256": "70629f458d422acb984b2b28d7b227267923baecb685cdacc9215ddc008e3a39"
+   "sha256": "7e0b11134388286f8741630dd259d07fbd4cadb2e238748f3778d81db7593dd5"
   },
   {
    "path": "v1/README.en.md",
@@ -109,7 +109,7 @@
   {
    "path": "v1/apps/android/app/build.gradle.kts",
    "size": 2016,
-   "sha256": "4f57f31aebedc74b19a592cd78684cabb5b72fdfa3a7aa5fc39680c12ca0b2fc"
+   "sha256": "fa02fe259067fdbcbe7bc41031c91bce0c27dd8e786f9853d496f778b8a69435"
   },
   {
    "path": "v1/apps/android/app/proguard-rules.pro",
@@ -163,8 +163,8 @@
   },
   {
    "path": "v1/apps/android/app/src/main/java/org/remotehub/android/core/AndroidKeyMapping.kt",
-   "size": 39747,
-   "sha256": "b76b317da5159488b3f7027976521c0c1dc5d4a84c71e4965126215187860e6a"
+   "size": 56823,
+   "sha256": "f9652bd3527fe203bc14e5f30307dbe5794b69fbb166c0a759f12987a61ab921"
   },
   {
    "path": "v1/apps/android/app/src/main/java/org/remotehub/android/core/AndroidUiElementEngine.kt",
@@ -198,8 +198,8 @@
   },
   {
    "path": "v1/apps/android/app/src/main/java/org/remotehub/android/core/RemoteSessionController.kt",
-   "size": 136556,
-   "sha256": "2bdd1b4c0cf613397b435e8c33e83a3ffb333d9818f23fadfb686b6331e3ae3c"
+   "size": 144839,
+   "sha256": "061cf9b16729c5548cbb073b67a663e52dcb3213f18bfb2afad385e39690c6a7"
   },
   {
    "path": "v1/apps/android/app/src/main/java/org/remotehub/android/core/RustCoreBridge.kt",
@@ -228,8 +228,8 @@
   },
   {
    "path": "v1/apps/android/app/src/main/java/org/remotehub/android/phoneremote/PhoneRemoteWebPage.kt",
-   "size": 89401,
-   "sha256": "cbf620e6dff39507a3cc887e0c1d508c2623201c8a1e7091e2964b9297aa3a9c"
+   "size": 96513,
+   "sha256": "2532e616340fbccf71a9cddb8f2e79f8c84e802216085a4a3d009c923bfddedb"
   },
   {
    "path": "v1/apps/android/app/src/main/java/org/remotehub/android/phoneremote/PhoneRemoteWs.kt",
@@ -243,8 +243,8 @@
   },
   {
    "path": "v1/apps/android/app/src/main/java/org/remotehub/android/root/RootEvdevBridge.kt",
-   "size": 5309,
-   "sha256": "d0c46b3ab3033f9ce04397cb029b0e39f8ea41df39550214fc82662006cdb882"
+   "size": 8643,
+   "sha256": "3a25f988295c55d7d2e64c32890e31c53edcbca325571d0d7d56ec2f232dcd43"
   },
   {
    "path": "v1/apps/android/app/src/main/java/org/remotehub/android/service/BootCompletedReceiver.kt",
@@ -278,8 +278,8 @@
   },
   {
    "path": "v1/apps/android/app/src/main/java/org/remotehub/android/ui/MainActivity.kt",
-   "size": 221966,
-   "sha256": "b23946b004df4993517c2cea199cf1975daec03338b1a2279dd13df34b41f68d"
+   "size": 224348,
+   "sha256": "8b3c2a99fd58b50284f9b1dc18902fe5b2b0602749dd16837ac24244c6a5ae95"
   },
   {
    "path": "v1/apps/android/app/src/main/java/org/remotehub/android/ui/OemPermissionGuide.kt",
@@ -288,13 +288,13 @@
   },
   {
    "path": "v1/apps/android/app/src/main/java/org/remotehub/android/ui/PhoneRemotePanel.kt",
-   "size": 27483,
-   "sha256": "f1e983345b1222a4b2b3fbfee2084ba6279661d7f7947f863c50c56fc892d02e"
+   "size": 28968,
+   "sha256": "bc6cff78d09de27dd3cf199c3809a75f40c6a53a8445931d94ce03e5b6e62dc0"
   },
   {
    "path": "v1/apps/android/app/src/main/java/org/remotehub/android/ui/PhotoCropperAndSheets.kt",
-   "size": 94604,
-   "sha256": "fcb00bd2032ef36dc6e21d4c5c0c42a92a4d0fbeaf61bf6033b4d03f90d4dd11"
+   "size": 117514,
+   "sha256": "e4751d7809d8eff8f607999e1201a0d26a9d0731ed3ed986735e9dd6c5b5f8e8"
   },
   {
    "path": "v1/apps/android/app/src/main/java/org/remotehub/android/ui/RhTheme.kt",
@@ -442,6 +442,11 @@
    "sha256": "0c13c8d949bc915d522b57926bc333e7d11500c7a2f63f026494a4ca99e927b4"
   },
   {
+   "path": "v1/apps/android/app/src/test/java/org/remotehub/android/RootShortcutAndMatcherTest.kt",
+   "size": 10215,
+   "sha256": "7945cf7f9b0810a0394502f7cc2e4b13e6b2a548acf55dda8a21c5c7e6c266dd"
+  },
+  {
    "path": "v1/apps/android/app/src/test/java/org/remotehub/android/SwipeConfigAndGeometryTest.kt",
    "size": 5496,
    "sha256": "f13922f86e0d840e98fc70daef6ec65bf2a67accb28ca4c8a2969b1a3da3c836"
@@ -474,7 +479,7 @@
   {
    "path": "v1/apps/desktop/package.json",
    "size": 563,
-   "sha256": "fd79a7608346399e811b1193ee32e3b97b243ab079540115a292b50e286b27fc"
+   "sha256": "ab28612aa7c0962184273f18f4159456ab8f103ff88a5932ef02d43cd1a46b21"
   },
   {
    "path": "v1/apps/desktop/packaging/linux/postinst",
@@ -494,7 +499,7 @@
   {
    "path": "v1/apps/desktop/packaging/macos/build_setup_pkg.sh",
    "size": 12392,
-   "sha256": "aa146a2bc5d29a4152d6d77c125cbb6d40bfab15840be87b53a075b353e2172d"
+   "sha256": "9a9e4f28053cb9ab50e961f10dc08cdc9a9a8ff0e35842f340b2e92624a3e080"
   },
   {
    "path": "v1/apps/desktop/packaging/macos/uninstall_macos.sh",
@@ -504,7 +509,7 @@
   {
    "path": "v1/apps/desktop/packaging/windows/build_setup_exe.ps1",
    "size": 12088,
-   "sha256": "baa75e501d422998df9fc7004da26c38ff6002ab31090620e5fecf8696060cc8"
+   "sha256": "d350d1b06fe4946b415c43ebdbcf2366b21506a50dd4eb508933b447eb7fad67"
   },
   {
    "path": "v1/apps/desktop/pnpm-lock.yaml",
@@ -659,12 +664,12 @@
   {
    "path": "v1/apps/desktop/src-tauri/Cargo.lock",
    "size": 125818,
-   "sha256": "5ab079e7a9faab05e84261ac853205209262c815cce8345581ba30e721de6322"
+   "sha256": "3523d58e3a8ade79369d238d584f4c255050c60cc4488149e59de01cda0ec78c"
   },
   {
    "path": "v1/apps/desktop/src-tauri/Cargo.toml",
    "size": 1745,
-   "sha256": "fb07fe3c18bcbfa27948e446f1076dca5210b88e64f1791b23034951ce23060c"
+   "sha256": "2fb6f7cf2937e6b909144b8b397472eff9107935c845be2da59cb5d811261ccc"
   },
   {
    "path": "v1/apps/desktop/src-tauri/Info.plist",
@@ -1028,8 +1033,8 @@
   },
   {
    "path": "v1/apps/desktop/src-tauri/src/lib.rs",
-   "size": 201520,
-   "sha256": "60512228cd8df8e8c9c59d9d2390896cac10fcc336c4de0fb538ec06424a5d1e"
+   "size": 202914,
+   "sha256": "7ad8cdd23dcee2cac3d4e5a63b829264babb509240ab9174df85f5324bff7766"
   },
   {
    "path": "v1/apps/desktop/src-tauri/src/main.rs",
@@ -1054,7 +1059,7 @@
   {
    "path": "v1/apps/desktop/src-tauri/tauri.conf.json",
    "size": 2248,
-   "sha256": "69cc946155712835482b54c138cb0bb744d15336fd7bbf80d351c0251a4c8047"
+   "sha256": "099e3a3a4d01e1b1c421529cda9c769ddc174c11a23f868f9b00b91cf1ab0bc4"
   },
   {
    "path": "v1/apps/desktop/src/App.tsx",
@@ -1198,8 +1203,8 @@
   },
   {
    "path": "v1/apps/desktop/src/components/PhoneRemoteView.tsx",
-   "size": 50154,
-   "sha256": "7cc402ca6e85261032dde1ddf432cc9e96ed069d88b2859eec39e01262d8fb49"
+   "size": 51861,
+   "sha256": "080698d29987b95fed8cc904da9dbdf07f25a8975697fa516e7a77dd09f85828"
   },
   {
    "path": "v1/apps/desktop/src/components/Primitives.tsx",
@@ -1533,8 +1538,8 @@
   },
   {
    "path": "v1/crates/core/src/protocols.rs",
-   "size": 104065,
-   "sha256": "5d060efd65325b9688d327bce90afaa470b23504d398b67fbbb6aa59f1c9aff4"
+   "size": 110519,
+   "sha256": "d55f32769fe22868c333d47072d27889d2829f2633979a9d7f809f06d35e87fd"
   },
   {
    "path": "v1/crates/core/src/recovered_keys.rs",
@@ -1563,8 +1568,8 @@
   },
   {
    "path": "v1/crates/core/tests/core_suite.rs",
-   "size": 113041,
-   "sha256": "e3fec082e437ed9233eb59eb6e28a6e6522d8bae03a6298eeef6f95a9a533ca8"
+   "size": 113713,
+   "sha256": "1da98e5453d05e1a6120b17566a362e23014576f8acb1298afb91c4774c2e8bd"
   },
   {
    "path": "v1/crates/ffi-mobile/Cargo.toml",
@@ -1593,13 +1598,13 @@
   },
   {
    "path": "v1/crates/hal-linux/src/bin/remotehub_rootd.rs",
-   "size": 5342,
-   "sha256": "ebd86ceb2f04387ed72fb9cb73b977100472331d09675d2136d9d7835ec0dbe9"
+   "size": 5462,
+   "sha256": "16e0cc5e003067635394d7fae7d4ea2f3e89ce790627567d8dbdb81f4269c958"
   },
   {
    "path": "v1/crates/hal-linux/src/evdev_uinput.rs",
-   "size": 40246,
-   "sha256": "60b31eab0e6099cecefe88beb47ac9d6f5a6b58942263d8c3661c5ad52e0a2b2"
+   "size": 40652,
+   "sha256": "585e91a96f647f71e0c9f918be411e6676230e5bf6db6981f0d15855d1ad61ff"
   },
   {
    "path": "v1/crates/hal-linux/src/lib.rs",
@@ -1638,13 +1643,13 @@
   },
   {
    "path": "v1/crates/hal-macos/native/Capture.c",
-   "size": 30234,
-   "sha256": "1d4c263cd3ea8b80d7b2e4f955ec70e68dc4220e45e085cbb0f65b2937453b0c"
+   "size": 31926,
+   "sha256": "24324011e10a0d8246247c7428783fbf68602caf68ccc29f895e327996a02eb3"
   },
   {
    "path": "v1/crates/hal-macos/native/tests/capture_test.c",
-   "size": 20093,
-   "sha256": "65e560e547703db3979a282a1e2d6f389ea45795ef16c8f3330cb3f3b0dd490d"
+   "size": 20795,
+   "sha256": "dd29f53c266579eeb34d7f6a7bd52d5b7e5ff458e04bc361fa5c87e76cac66ed"
   },
   {
    "path": "v1/crates/hal-macos/src/audio_bridge.rs",
@@ -1653,8 +1658,8 @@
   },
   {
    "path": "v1/crates/hal-macos/src/bin/remotehub_mac_helper.rs",
-   "size": 17263,
-   "sha256": "136f70f4609ce88667c35cbeb734c427e6608736236bb570b3fc4521fef6611f"
+   "size": 17264,
+   "sha256": "a6b6375e8f60fbf1a3655c8b1ba4cad2689b9c74a4e067e5e07e15384860001f"
   },
   {
    "path": "v1/crates/hal-macos/src/ble_voice.rs",
@@ -1923,8 +1928,8 @@
   },
   {
    "path": "v1/crates/runtime/src/usb_0416.rs",
-   "size": 48495,
-   "sha256": "96ccfd35f5b5e2f5dfbabc2423a70abf41a17714d863a3757ad7e4ae433187f5"
+   "size": 48648,
+   "sha256": "84e8c37aae0f3b5ce2a08793aa741ed2c00a50ee13a6f03d8d7d8c2507226a23"
   },
   {
    "path": "v1/crates/runtime/src/voice_session.rs",
