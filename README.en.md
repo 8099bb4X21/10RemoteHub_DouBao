@@ -2,7 +2,7 @@
 
 <p align="center"><img src="v1/docs/images/banner.en.png" alt="10RemoteHub: idle remotes, supercharged" width="100%"></p>
 
-<p align="center"><strong>Turn a spare TV set-top box remote or air mouse into a shortcut pad, 9-key input and voice-input button for your computer and Android phone;<br>no remote at hand? Scan a QR code in WeChat and your phone becomes a remote for your computer.</strong></p>
+<p align="center"><strong>Turn a spare TV set-top box remote or air mouse into a shortcut pad, 9-key input, and voice-input button for your computer, Android phone, and Android TV;<br>no remote at hand? Scan a QR code in WeChat or use WeChat AI "Xiaowei" to control your PC &amp; TV from your phone.</strong></p>
 
 <p align="center">
   <a href="https://github.com/yizhixiaoheigou/10RemoteHub/releases/latest"><img src="https://img.shields.io/github/v/release/yizhixiaoheigou/10RemoteHub?include_prereleases&label=download&color=0071e3" alt="download"></a>
@@ -18,8 +18,8 @@
 | Use | In short |
 |---|---|
 | 🖥️ **Remote → computer** (macOS / Windows) | Separate Tap / Double-Tap / Hold actions per key: switch apps, send shortcuts, scroll and page, 9-grid panel; hold the voice key to dictate through the remote's microphone |
-| 📱 **Remote → phone** (Android) | Pair over Bluetooth or plug the receiver in via OTG to switch apps, tap on-screen buttons, use grid navigation and type with 9 keys |
-| 📲 **Phone → computer** (no physical remote) | On the same Wi-Fi, scan with WeChat and your phone becomes a touchpad, air mouse and custom button deck for your computer |
+| 📱 **Remote → phone / Android TV** (Android 7.0+) | Universal 32/64-bit APK for phones & smart TVs; Bluetooth or USB OTG with single-screen TV mode, LAN web console, box navigation, T9 typing, and Root hardware shortcuts (e.g. Samsung DeX) |
+| 📲 **Phone QR / Xiaowei → PC & TV** (no physical remote) | On the same Wi-Fi, turn your phone into a touchpad, air mouse, and custom deck — or speak via WeChat's built-in "Xiaowei" AI |
 
 <p align="center"><img src="v1/docs/images/app-mapping.en.png" alt="Key Mapping screen: click a key on the remote, pick an action on the right" width="100%"></p>
 
@@ -28,8 +28,10 @@
 - **Photo-based key learning for any model**: Import a front photo of your remote (drag the four corners to rectify perspective), click a button on the photo, then press the physical key to bind it.
 - **WeChat Phone QR Remote & AI "Xiaowei" Voice Control (no hardware needed)**: Choose **+ Add Device → Phone QR Remote**, scan with WeChat on the same Wi-Fi to open the 「飞鼠遥控器」 (Air Mouse Remote) Mini-Program and pair — turning your phone into a touchpad, air mouse, and customizable `12×16` shortcut deck (editable directly on your computer). Once paired, you can also control your PC or Android TV with a single sentence via WeChat's built-in AI assistant **Xiaowei** (tap the top-left corner of WeChat's leftmost **Chats** tab to open the sidebar/Xiaowei, WeChat 8.0.79+, rolling out gradually) — for example: *"Open Music on my Mac via Squirrel Remote"*, *"Turn up Windows volume by 2"*, *"Next 2 PPT slides"*, *"Read and translate my PC clipboard"*, or *"Open Bilibili on my Android TV"* (desktop apps require adding to the PC allowlist first).
 - **Shortcuts and productivity actions**: Separate actions for Tap, Double-Tap, and Hold; Hold can repeat the Tap action or keep its key pressed like a real keyboard (hold → to fast-forward a video); built-in **104-key visual keyboard picker ("Pick Keys")** for OS-intercepted combos such as `Win + H`; automatic per-app profile switching based on the active foreground window; text typing, 9-grid action overlays, 9-key Chinese Pinyin input, multi-step macros, mouse actions & pointer-move mode, native menu/UI control clicking, and macOS Shortcuts.
-- **Speak through the remote's microphone**: Recognizes four hardware voice formats (`0416:0602`, `FIBER0D`, `ATV Voice`, and HID mSBC), decodes locally on your machine, and feeds your preferred speech-to-text input method or dictation tool through a virtual microphone.
+- **Speak through the remote's microphone**: Recognizes `0416:0602`, `0416:0601`, `FIBER0D`, `ATV Voice`, and HID mSBC hardware voice formats, decodes locally on your machine, and feeds your preferred speech-to-text input method or dictation tool through a virtual microphone.
 - **Voice input without a remote mic**: Use the remote's voice button to trigger your dictation shortcut while speaking into your computer's microphone.
+- **Android TV / Box Support, LAN Web Console & Root Shortcuts**: One universal 32/64-bit APK supports Android 7.0+ (including 1 GB RAM smart TVs) with single-screen TV mode, start on boot, and one-tap zero-CLI Accessibility setup; scan from any phone or PC browser to configure keys over LAN and wirelessly push backups from phone to TV; rooted Android devices also gain hardware-level keyboard combos (including Samsung DeX `Ctrl+W` and a 104-key visual picker).
+- **Desktop Low-Memory Mode**: Silent startup skips pre-creating WebViews, and closing the main window or leaving overlays idle for 30s releases WebView memory while keeping the lightweight Rust service active (~17 MB resident on Windows 11, saving ~325 MB; 0 WebKit processes on macOS silent launch).
 - **AI-assisted setup and troubleshooting**: When stuck, click **Copy Help Request for AI**. An AI assistant can follow [v1/SKILL.en.md](v1/SKILL.en.md) to identify your remote category and walk through step-by-step checks; the bundled `10remotehub-cli` lets you or an AI safely inspect and edit mappings.
 
 ## Installation
