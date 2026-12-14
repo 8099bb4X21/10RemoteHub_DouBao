@@ -156,6 +156,64 @@ class RemoteAccessibilityService : AccessibilityService() {
             return tops.toList()
         }
 
+        /** Safe, touch-slop-exceeding swipe segment computed for a touchpad wheel scroll. */
+        internal data class WheelSwipeSegment(
+            val startX: Float,
+            val startY: Float,
+            val endX: Float,
+            val endY: Float,
+        )
+
+        /**
+         * Computes a wheel swipe segment anchored near `(cx, cy)` while shifting the start point
+         * away from screen edges when needed so the swipe distance NEVER collapses below
+         * [minSwipePx] (which would otherwise cause Android to misinterpret a short swipe as a tap).
+         */
+        internal fun computeWheelSwipeSegment(
+            cx: Float,
+            cy: Float,
+            screenW: Float,
+            screenH: Float,
+            dx: Int,
+            dy: Int,
+            minSwipePx: Float,
+        ): WheelSwipeSegment {
+            val margin = 32f
+            return if (kotlin.math.abs(dy) >= kotlin.math.abs(dx)) {
+                val avail = (screenH - 2f * margin).coerceAtLeast(16f)
+                val floorMag = minOf(minSwipePx, avail)
+                val ceilMag = minOf(screenH * 0.40f, avail).coerceAtLeast(floorMag)
+                val mag = (screenH * (0.15f + (kotlin.math.abs(dy).coerceAtMost(240) / 240f) * 0.23f))
+                    .coerceIn(floorMag, ceilMag)
+                val sx = cx.coerceIn(screenW * 0.15f, screenW * 0.85f)
+                if (dy > 0) {
+                    val sy = cy.coerceIn(margin, (screenH - margin - mag).coerceAtLeast(margin))
+                    val ey = (sy + mag).coerceAtMost(screenH - margin)
+                    WheelSwipeSegment(sx, sy, sx, ey)
+                } else {
+                    val sy = cy.coerceIn((margin + mag).coerceAtMost(screenH - margin), screenH - margin)
+                    val ey = (sy - mag).coerceAtLeast(margin)
+                    WheelSwipeSegment(sx, sy, sx, ey)
+                }
+            } else {
+                val avail = (screenW - 2f * margin).coerceAtLeast(16f)
+                val floorMag = minOf(minSwipePx, avail)
+                val ceilMag = minOf(screenW * 0.42f, avail).coerceAtLeast(floorMag)
+                val mag = (screenW * (0.16f + (kotlin.math.abs(dx).coerceAtMost(240) / 240f) * 0.24f))
+                    .coerceIn(floorMag, ceilMag)
+                val sy = cy.coerceIn(screenH * 0.20f, screenH * 0.80f)
+                if (dx > 0) {
+                    val sx = cx.coerceIn((margin + mag).coerceAtMost(screenW - margin), screenW - margin)
+                    val ex = (sx - mag).coerceAtLeast(margin)
+                    WheelSwipeSegment(sx, sy, ex, sy)
+                } else {
+                    val sx = cx.coerceIn(margin, (screenW - margin - mag).coerceAtLeast(margin))
+                    val ex = (sx + mag).coerceAtMost(screenW - margin)
+                    WheelSwipeSegment(sx, sy, ex, sy)
+                }
+            }
+        }
+
         internal fun isTransientOverlayPackage(pkg: String): Boolean {
             if (pkg.isBlank()) return true
             return pkg == "com.android.systemui" ||
@@ -430,7 +488,15 @@ class RemoteAccessibilityService : AccessibilityService() {
     private var touchpadFlushScheduled: Boolean = false
     private var lastTouchpadFlushMs: Long = 0L
     private var cachedIsLowRam: Boolean? = null
-    private var lastWheelSwipeMs: Long = 0L
+    private var wheelSwipeInFlight: Boolean = false
+    private var wheelSwipeStartedAtMs: Long = 0L
+    private var wheelCooldownUntilMs: Long = 0L
+    private var pendingWheelDx: Int = 0
+    private var pendingWheelDy: Int = 0
+    private var lastWheelInputAtMs: Long = 0L
+    private val wheelPendingFlushRunnable = Runnable {
+        flushPendingWheelSwipeOnMain()
+    }
     private val touchpadCursorAutoHideRunnable = Runnable {
         if (cursorAutoHideFromTouchpad && cursorModeActive) {
             cursorAutoHideFromTouchpad = false
@@ -1332,6 +1398,9 @@ class RemoteAccessibilityService : AccessibilityService() {
     fun clickVirtualCursor(clicks: Int = 1) {
         mainHandler.post {
             mainHandler.removeCallbacks(touchpadCursorFlushRunnable)
+            mainHandler.removeCallbacks(wheelPendingFlushRunnable)
+            pendingWheelDx = 0
+            pendingWheelDy = 0
             flushPendingTouchpadMoveOnMain()
             val targetDisplayId = if (cursorModeActive) cursorDisplayId else resolveActiveDisplayId()
             val (tx, ty) = currentVirtualCursorPixels()
@@ -1374,33 +1443,97 @@ class RemoteAccessibilityService : AccessibilityService() {
         }
     }
 
-    /** Translate touchpad two-finger scroll / mouse wheel deltas into throttled natural swipes. */
+    /**
+     * Translate touchpad two-finger scroll / mouse wheel deltas into serialized, non-overlapping
+     * natural swipes. Never dispatches a second swipe gesture while a previous one is still in
+     * flight (which previously interrupted ongoing gestures mid-stroke and caused Android apps
+     * to misread the aborted touch as an accidental tap).
+     */
     fun performWheelSwipe(dx: Int, dy: Int) {
+        if (dx == 0 && dy == 0) return
+        mainHandler.post {
+            val now = SystemClock.uptimeMillis()
+            pendingWheelDx = (pendingWheelDx + dx).coerceIn(-600, 600)
+            pendingWheelDy = (pendingWheelDy + dy).coerceIn(-600, 600)
+            lastWheelInputAtMs = now
+            flushPendingWheelSwipeOnMain()
+        }
+    }
+
+    private fun flushPendingWheelSwipeOnMain() {
         val now = SystemClock.uptimeMillis()
-        if (now - lastWheelSwipeMs < 130L) return
-        lastWheelSwipeMs = now
+        if (now - lastWheelInputAtMs > 280L) {
+            pendingWheelDx = 0
+            pendingWheelDy = 0
+            return
+        }
+        if (pendingWheelDx == 0 && pendingWheelDy == 0) return
+
+        // Safety unlock in case a TV firmware drops GestureResultCallback.
+        if (wheelSwipeInFlight && now - wheelSwipeStartedAtMs > 650L) {
+            wheelSwipeInFlight = false
+        }
+        if (wheelSwipeInFlight) return
+
+        val waitMs = wheelCooldownUntilMs - now
+        if (waitMs > 0L) {
+            mainHandler.removeCallbacks(wheelPendingFlushRunnable)
+            mainHandler.postDelayed(wheelPendingFlushRunnable, waitMs)
+            return
+        }
+
+        val dx = pendingWheelDx
+        val dy = pendingWheelDy
+        pendingWheelDx = 0
+        pendingWheelDy = 0
+
+        if (kotlin.math.abs(dx) < 3 && kotlin.math.abs(dy) < 3) return
+
         val displayId = if (cursorModeActive) cursorDisplayId else resolveActiveDisplayId()
         val (w, h) = getFullScreenSize(displayId)
-        val cx = if (cursorModeActive && cursorX > 0f) cursorX.coerceIn(w * 0.15f, w * 0.85f) else w * 0.5f
-        val cy = if (cursorModeActive && cursorY > 0f) cursorY.coerceIn(h * 0.25f, h * 0.75f) else h * 0.5f
-        val path = Path()
-        if (kotlin.math.abs(dy) >= kotlin.math.abs(dx)) {
-            val mag = (h * (0.14f + (kotlin.math.abs(dy).coerceAtMost(240) / 240f) * 0.22f))
-                .coerceIn(h * 0.12f, h * 0.38f)
-            val endY = (if (dy > 0) cy + mag else cy - mag).coerceIn(24f, (h - 24).toFloat())
-            path.moveTo(cx, cy)
-            path.lineTo(cx, endY)
-        } else {
-            val mag = (w * (0.16f + (kotlin.math.abs(dx).coerceAtMost(240) / 240f) * 0.24f))
-                .coerceIn(w * 0.14f, w * 0.42f)
-            val endX = (if (dx > 0) cx - mag else cx + mag).coerceIn(24f, (w - 24).toFloat())
-            path.moveTo(cx, cy)
-            path.lineTo(endX, cy)
+        val touchSlop = runCatching {
+            android.view.ViewConfiguration.get(this).scaledTouchSlop
+        }.getOrDefault(24)
+        val minSwipePx = maxOf(touchSlop * 4f, minOf(w, h) * 0.14f)
+        val cx = if (cursorModeActive && cursorX > 0f) cursorX else w * 0.5f
+        val cy = if (cursorModeActive && cursorY > 0f) cursorY else h * 0.5f
+        val seg = computeWheelSwipeSegment(cx, cy, w.toFloat(), h.toFloat(), dx, dy, minSwipePx)
+        val path = Path().apply {
+            moveTo(seg.startX, seg.startY)
+            lineTo(seg.endX, seg.endY)
         }
-        val stroke = GestureDescription.StrokeDescription(path, 0L, 170L)
-        dispatchGestureOnDisplay(GestureDescription.Builder().addStroke(stroke), displayId = displayId)
+        val stroke = GestureDescription.StrokeDescription(path, 0L, 155L)
+        wheelSwipeInFlight = true
+        wheelSwipeStartedAtMs = now
+        val dispatched = dispatchGestureOnDisplay(
+            GestureDescription.Builder().addStroke(stroke),
+            displayId = displayId,
+            callback = object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    onWheelSwipeFinished()
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    onWheelSwipeFinished()
+                }
+            },
+            handler = mainHandler,
+        )
+        if (!dispatched) {
+            wheelSwipeInFlight = false
+            wheelCooldownUntilMs = SystemClock.uptimeMillis() + 60L
+        }
         if (cursorAutoHideFromTouchpad && cursorModeActive) {
-            mainHandler.post { scheduleTouchpadCursorAutoHide() }
+            scheduleTouchpadCursorAutoHide()
+        }
+    }
+
+    private fun onWheelSwipeFinished() {
+        wheelSwipeInFlight = false
+        wheelCooldownUntilMs = SystemClock.uptimeMillis() + 45L
+        if (pendingWheelDx != 0 || pendingWheelDy != 0) {
+            mainHandler.removeCallbacks(wheelPendingFlushRunnable)
+            mainHandler.postDelayed(wheelPendingFlushRunnable, 45L)
         }
     }
 

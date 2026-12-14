@@ -566,7 +566,9 @@ internal fun GestureActionPickerSheet(
                             }
                             TextButton(
                                 onClick = onDeleteBinding,
+                                shape = RoundedCornerShape(10.dp),
                                 contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
                             ) {
                                 Text("删除", color = rh(0xFFDC2626, 0xFFFF453A), fontSize = 13.sp)
                             }
@@ -706,7 +708,11 @@ internal fun GestureActionPickerSheet(
                                     onClick = onTryHud,
                                     shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(1.dp, Color(0xFF0A84FF)),
-                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(38.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp)
+                                        .height(38.dp)
+                                        .tvFocusHighlight(RoundedCornerShape(10.dp)),
                                 ) {
                                     Text("立即试用 · 预览按键速查浮层", fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0A84FF))
                                 }
@@ -773,7 +779,11 @@ internal fun GestureActionPickerSheet(
                                     onClick = onTryBoxNav,
                                     shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(1.dp, if (boxNavActive) Color(0xFFFF9F0A) else Color(0xFF0A84FF)),
-                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(38.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp)
+                                        .height(38.dp)
+                                        .tvFocusHighlight(RoundedCornerShape(10.dp)),
                                 ) {
                                     Text(
                                         text = if (boxNavActive) "试用中 · 点此关闭框选导航" else "立即试用框选导航",
@@ -956,7 +966,11 @@ internal fun GestureActionPickerSheet(
                                     onClick = onTryCursorMode,
                                     shape = RoundedCornerShape(10.dp),
                                     border = BorderStroke(1.dp, if (cursorModeActive) Color(0xFFFF9F0A) else Color(0xFF0A84FF)),
-                                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp).height(38.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 4.dp)
+                                        .height(38.dp)
+                                        .tvFocusHighlight(RoundedCornerShape(10.dp)),
                                 ) {
                                     Text(
                                         text = if (cursorModeActive) "试用中 · 点此关闭虚拟鼠标" else "立即试用虚拟鼠标",
@@ -974,7 +988,10 @@ internal fun GestureActionPickerSheet(
                             onClick = { showAppPicker = true },
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, Color(0xFF0A84FF)),
-                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .tvFocusHighlight(RoundedCornerShape(12.dp)),
                         ) {
                             Text(
                                 text = if (spec.param.isNotBlank()) {
@@ -993,7 +1010,10 @@ internal fun GestureActionPickerSheet(
                             onClick = onRequestPickFile,
                             shape = RoundedCornerShape(12.dp),
                             border = BorderStroke(1.dp, Color(0xFF0A84FF)),
-                            modifier = Modifier.fillMaxWidth().height(46.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(46.dp)
+                                .tvFocusHighlight(RoundedCornerShape(12.dp)),
                         ) {
                             Text(
                                 text = if (spec.param.isNotBlank()) {
@@ -1126,7 +1146,10 @@ internal fun GestureActionPickerSheet(
                                     onClick = { showFullKeyboardPicker = true },
                                     shape = RoundedCornerShape(10.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF)),
-                                    modifier = Modifier.fillMaxWidth().height(42.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(42.dp)
+                                        .tvFocusHighlight(RoundedCornerShape(10.dp)),
                                 ) {
                                     Text(
                                         text = "展开 104 键全键盘自选",
@@ -1804,7 +1827,9 @@ internal fun GestureActionPickerSheet(
                     },
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF)),
-                    modifier = Modifier.height(46.dp),
+                    modifier = Modifier
+                        .height(46.dp)
+                        .tvFocusHighlight(RoundedCornerShape(12.dp)),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 24.dp),
                 ) {
                     Text("保存", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -1913,7 +1938,11 @@ private fun FullKeyboard104PickerDialog(
                             color = rh(0xFF6B7280, 0xFF98989D),
                         )
                     }
-                    TextButton(onClick = onDismiss) {
+                    TextButton(
+                        onClick = onDismiss,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                    ) {
                         Text("关闭", color = rh(0xFF6B7280, 0xFF98989D))
                     }
                 }
@@ -1974,7 +2003,9 @@ private fun FullKeyboard104PickerDialog(
                         if (draftSet.isNotEmpty()) {
                             TextButton(
                                 onClick = { draftSet = emptySet() },
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(8.dp)),
                             ) {
                                 Text("清空", fontSize = 12.sp, color = rh(0xFFDC2626, 0xFFFF453A))
                             }
@@ -2068,7 +2099,10 @@ private fun FullKeyboard104PickerDialog(
                     OutlinedButton(
                         onClick = onDismiss,
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.weight(1f).height(44.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(44.dp)
+                            .tvFocusHighlight(RoundedCornerShape(10.dp)),
                     ) {
                         Text("取消", fontSize = 14.sp)
                     }
@@ -2077,7 +2111,10 @@ private fun FullKeyboard104PickerDialog(
                         enabled = ordered.isNotEmpty(),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0A84FF)),
-                        modifier = Modifier.weight(1.4f).height(44.dp),
+                        modifier = Modifier
+                            .weight(1.4f)
+                            .height(44.dp)
+                            .tvFocusHighlight(RoundedCornerShape(10.dp)),
                     ) {
                         Text(
                             text = if (ordered.isEmpty()) "请先选键" else "确定（已选 ${ordered.size} 键）",

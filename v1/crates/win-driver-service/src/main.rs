@@ -2,7 +2,7 @@
 //!
 //! Invoked with:
 //! - `--install-takeover [--instance ID] [--vid HEX --pid HEX] [--out PATH]` to bind ONLY the
-//!   explicitly targeted physical USB device's interfaces (`MI_03`/`MI_04` for `0416:0602`, or the
+//!   explicitly targeted physical USB device's interfaces (`MI_03`/`MI_04` for `0416:0602` / `0416:0601`, or the
 //!   targeted Bluetooth dongle / receiver) with Microsoft's official `winusb.inf`, verifying
 //!   `DeviceInterfaceGUIDs`, keyboard safety, and truthful exit codes & JSON receipts.
 //! - `--uninstall-restore [--instance ID | --vid HEX --pid HEX | --all-managed] [--out PATH]` to
@@ -292,12 +292,10 @@ fn select_takeover_targets_inner(
                 .iter()
                 .filter(|id| {
                     let up = id.to_ascii_uppercase();
-                    let iface_match = if is_0416_0601 {
-                        // `0416:0601` (XFRB303): bind ONLY MI_03 to WinUSB; keep MI_00/01/02/04 on HidUsb.
-                        up.contains("MI_03")
-                    } else {
-                        up.contains("MI_03") || up.contains("MI_04")
-                    };
+                    // Both receivers: voice `MI_03` and the keyboard `MI_04`. `0416:0601` once kept
+                    // `MI_04` on HidUsb, but a low-level hook cannot hold back a shared HID key per
+                    // device without also losing its Raw Input (Issue #25: arrows worked once).
+                    let iface_match = up.contains("MI_03") || up.contains("MI_04");
                     iface_match
                         && (up == up_req
                             || parent_of(id)
@@ -363,19 +361,13 @@ fn select_takeover_targets_inner(
         .cloned()
         .collect();
 
-    let candidates: Vec<String> = if is_0416_0602 {
+    let candidates: Vec<String> = if is_0416_0602 || is_0416_0601 {
         matches
             .into_iter()
             .filter(|id| {
                 let up = id.to_ascii_uppercase();
                 up.contains("MI_03") || up.contains("MI_04")
             })
-            .collect()
-    } else if is_0416_0601 {
-        // `0416:0601` (XFRB303): bind ONLY MI_03 to WinUSB; keep MI_00/01/02/04 on HidUsb!
-        matches
-            .into_iter()
-            .filter(|id| id.to_ascii_uppercase().contains("MI_03"))
             .collect()
     } else {
         let has_mi = matches
@@ -1043,7 +1035,8 @@ fn main() -> ExitCode {
             // Safety guard: before taking over a generic non-0416 HID USB device (not a verified BT HCI dongle),
             // verify the user still has at least one other keyboard attached!
             if let Some((v, p)) = pair {
-                if (v, p) != (0x0416, 0x0602) && !is_bt && !has_other_keyboard_device(v, p) {
+                let is_0416_receiver = v == 0x0416 && matches!(p, 0x0602 | 0x0601);
+                if !is_0416_receiver && !is_bt && !has_other_keyboard_device(v, p) {
                     let payload = json!({
                         "ok": false,
                         "action": "install_takeover",
@@ -1456,7 +1449,7 @@ mod tests {
         assert!(is_known_bt_dongle(0x0BDA, 0x8771));
         assert!(!is_known_bt_dongle(0x0416, 0x0602));
 
-        // 8. `0416:0601` (XFRB303) MUST bind ONLY MI_03 (keeping MI_00/01/02/04 on HidUsb for regular keys)
+        // 8. `0416:0601` (XFRB303) binds MI_03 + MI_04 like 0602 (MI_00/01/02 stay on HidUsb)
         let present_0601 = vec![
             "USB\\VID_0416&PID_0601&MI_00\\X0".to_string(),
             "USB\\VID_0416&PID_0601&MI_01\\X1".to_string(),
@@ -1474,7 +1467,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(pair_0601, Some((0x0416, 0x0601)));
-        assert_eq!(targets_0601, vec!["USB\\VID_0416&PID_0601&MI_03\\X3".to_string()]);
+        assert_eq!(
+            targets_0601,
+            vec![
+                "USB\\VID_0416&PID_0601&MI_03\\X3".to_string(),
+                "USB\\VID_0416&PID_0601&MI_04\\X4".to_string(),
+            ]
+        );
     }
 
     #[test]

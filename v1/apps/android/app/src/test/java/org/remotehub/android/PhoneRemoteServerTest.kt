@@ -543,4 +543,66 @@ class PhoneRemoteServerTest {
         )
         assertFalse(PhoneRemoteServer.containsDesktopOnlyActions(androidBundle))
     }
+
+    @Test
+    fun postScrollClickGuardSuppressesAccidentalFingerLiftTapsOnly() {
+        val guard = PhoneRemoteServer.PostScrollClickGuard(
+            suppressWindowMs = 350L,
+            cancelMoveThresholdPx = 32f,
+        )
+        // Before any scroll: normal left-click is allowed
+        assertFalse(guard.shouldSuppressClick(connId = 1L, button = "left", clicks = 1, nowMs = 1_000L))
+
+        // Immediately after two-finger wheel scroll (e.g. staggered finger lift 80ms later): suppressed
+        guard.onWheel(connId = 1L, nowMs = 2_000L)
+        assertTrue(guard.shouldSuppressClick(connId = 1L, button = "left", clicks = 1, nowMs = 2_080L))
+        // Minor finger jitter (< 32px) before lift is still suppressed
+        guard.onMove(connId = 1L, dx = 8, dy = -6)
+        assertTrue(guard.shouldSuppressClick(connId = 1L, button = "left", clicks = 1, nowMs = 2_250L))
+        // Right-click (Back) and double-click are never suppressed
+        assertFalse(guard.shouldSuppressClick(connId = 1L, button = "right", clicks = 1, nowMs = 2_100L))
+        assertFalse(guard.shouldSuppressClick(connId = 1L, button = "left", clicks = 2, nowMs = 2_100L))
+        // Different client connection is unaffected
+        assertFalse(guard.shouldSuppressClick(connId = 2L, button = "left", clicks = 1, nowMs = 2_100L))
+        // After cooldown window expires: deliberate in-place left-click works normally
+        assertFalse(guard.shouldSuppressClick(connId = 1L, button = "left", clicks = 1, nowMs = 2_360L))
+
+        // Deliberate cursor movement after scroll immediately re-enables clicking
+        guard.onWheel(connId = 1L, nowMs = 3_000L)
+        guard.onMove(connId = 1L, dx = 36, dy = 10)
+        assertFalse(guard.shouldSuppressClick(connId = 1L, button = "left", clicks = 1, nowMs = 3_120L))
+    }
+
+    @Test
+    fun wheelSwipeSegmentAlwaysExceedsTouchSlopEvenAtScreenEdges() {
+        val minSwipe = 152f
+        // Near bottom edge scrolling down (dy > 0): start shifts up so distance stays >= minSwipe
+        val downNearBottom = org.remotehub.android.service.RemoteAccessibilityService.computeWheelSwipeSegment(
+            cx = 960f, cy = 1060f, screenW = 1920f, screenH = 1080f, dx = 0, dy = 40, minSwipePx = minSwipe,
+        )
+        assertTrue("Downward swipe must stay positive", downNearBottom.endY > downNearBottom.startY)
+        assertTrue(
+            "Downward swipe distance must be >= minSwipe",
+            (downNearBottom.endY - downNearBottom.startY) >= minSwipe - 0.5f,
+        )
+        assertTrue(downNearBottom.endY <= 1080f - 32f + 0.5f)
+
+        // Near top edge scrolling up (dy < 0): start shifts down so distance stays >= minSwipe
+        val upNearTop = org.remotehub.android.service.RemoteAccessibilityService.computeWheelSwipeSegment(
+            cx = 960f, cy = 10f, screenW = 1920f, screenH = 1080f, dx = 0, dy = -40, minSwipePx = minSwipe,
+        )
+        assertTrue("Upward swipe must move upward", upNearTop.endY < upNearTop.startY)
+        assertTrue(
+            "Upward swipe distance must be >= minSwipe",
+            (upNearTop.startY - upNearTop.endY) >= minSwipe - 0.5f,
+        )
+        assertTrue(upNearTop.endY >= 32f - 0.5f)
+
+        // Near left edge scrolling right-to-left (dx > 0): keeps full horizontal swipe distance
+        val leftNearEdge = org.remotehub.android.service.RemoteAccessibilityService.computeWheelSwipeSegment(
+            cx = 20f, cy = 540f, screenW = 1920f, screenH = 1080f, dx = 50, dy = 0, minSwipePx = minSwipe,
+        )
+        assertTrue("Horizontal swipe must stay >= minSwipe", (leftNearEdge.startX - leftNearEdge.endX) >= minSwipe - 0.5f)
+        assertTrue(leftNearEdge.endX >= 32f - 0.5f)
+    }
 }

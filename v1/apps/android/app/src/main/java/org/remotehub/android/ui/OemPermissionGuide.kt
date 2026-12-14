@@ -526,7 +526,10 @@ fun OemPermissionGuideSheet(
                                             onClick = { dispatchJump(item.primaryAction, detected) },
                                             shape = RoundedCornerShape(10.dp),
                                             border = BorderStroke(1.dp, Color(0xFF0A84FF)),
-                                            modifier = Modifier.weight(1f).height(38.dp),
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .height(38.dp)
+                                                .tvFocusHighlight(RoundedCornerShape(10.dp)),
                                         ) {
                                             Text(item.primaryActionLabel, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0A84FF), maxLines = 1)
                                         }
@@ -535,7 +538,10 @@ fun OemPermissionGuideSheet(
                                                 onClick = { dispatchJump(item.secondaryAction, detected) },
                                                 shape = RoundedCornerShape(10.dp),
                                                 border = BorderStroke(1.dp, rh(0xFFD1D5DB, 0xFF48484A)),
-                                                modifier = Modifier.weight(1f).height(38.dp),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(38.dp)
+                                                    .tvFocusHighlight(RoundedCornerShape(10.dp)),
                                             ) {
                                                 Text(item.secondaryActionLabel, fontSize = 12.sp, color = rh(0xFF374151, 0xFFD1D1D6), maxLines = 1)
                                             }
@@ -661,7 +667,10 @@ fun OemPermissionGuideSheet(
                                                 onClick = { dispatchJump(step.actionKind, brand) },
                                                 shape = RoundedCornerShape(9.dp),
                                                 border = BorderStroke(1.dp, Color(0xFF0A84FF)),
-                                                modifier = Modifier.fillMaxWidth().height(36.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(36.dp)
+                                                    .tvFocusHighlight(RoundedCornerShape(9.dp)),
                                             ) {
                                                 Text("${step.actionLabel} ›", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0A84FF))
                                             }
@@ -689,7 +698,10 @@ fun OemPermissionGuideSheet(
                         containerColor = rh(0xFF111827, 0xFFF2F2F7),
                         contentColor = rh(0xFFFFFFFF, 0xFF111827),
                     ),
-                    modifier = Modifier.fillMaxWidth().height(46.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp)
+                        .tvFocusHighlight(RoundedCornerShape(12.dp)),
                 ) {
                     Text("我知道了", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }

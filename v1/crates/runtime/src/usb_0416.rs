@@ -354,17 +354,13 @@ fn run_supervisor(
             }
         };
 
-        // 1. Independently claim key interfaces (`MI_01`, `MI_04`).
-        // On Windows `0416:0601` (XFRB303), ONLY `MI_03` is bound to WinUSB while `MI_00/01/02/04`
-        // stay on Windows inbox HidUsb so regular keys continue working via Raw Input.
-        let win_0601_voice_only =
-            cfg!(target_os = "windows") && variant == Usb0416Variant::Pid0601;
+        // 1. Independently claim key interfaces (`MI_01`, `MI_04`); on Windows only those taken over
+        // onto WinUSB open (`MI_04` for both receivers), the rest stay with the system.
         let keys_stop = Arc::new(AtomicBool::new(false));
         let mut key_threads = Vec::new();
         let mut mi04_claimed = false;
         let mut mi01_claimed = false;
 
-        if !win_0601_voice_only {
         for iface_num in USB_0416_KEY_INTERFACES {
             let iface = match claim_usb_interface(&device, iface_num) {
                 Ok(i) => i,
@@ -487,17 +483,12 @@ fn run_supervisor(
                 key_threads.push(h);
             }
         }
-        }
 
         let keys_full_ready = mi04_claimed;
         let keys_any_claimed = mi04_claimed || mi01_claimed;
 
-        // Park mouse interface 2 so air-mouse doesn't drift cursor (best effort, 0602 only).
-        let _parked_mouse = if win_0601_voice_only {
-            None
-        } else {
-            claim_usb_interface(&device, USB_0416_MOUSE_INTERFACE).ok()
-        };
+        // Park mouse interface 2 so air-mouse doesn't drift cursor (best effort).
+        let _parked_mouse = claim_usb_interface(&device, USB_0416_MOUSE_INTERFACE).ok();
 
         // 2. Independently claim voice interface (`MI_03`) and perform initial handshake BEFORE reporting Ready
         let voice_iface = match claim_usb_interface(&device, USB_0416_VOICE_INTERFACE) {
@@ -568,26 +559,16 @@ fn run_supervisor(
 
         if !keys_any_claimed && !voice_claimed {
             keys_stop.store(true, Ordering::SeqCst);
-            let (keys_err, voice_err) = if win_0601_voice_only {
-                (
-                    ChannelHealth::NotApplicable,
-                    ChannelHealth::Unavailable {
-                        code: HealthCode::DriverInterfaceInactive,
-                        hint: "遥控器麦克风接口（MI_03）需要接管驱动后才能收音，普通按键仍可正常使用。".to_string(),
-                    },
-                )
-            } else {
-                (
-                    ChannelHealth::Unavailable {
-                        code: HealthCode::DriverInterfaceInactive,
-                        hint: "接收器按键与语音接口均未打开，请拔插接收器后重试。".to_string(),
-                    },
-                    ChannelHealth::Unavailable {
-                        code: HealthCode::VoiceChannelUnavailable,
-                        hint: "请拔插接收器后重试。".to_string(),
-                    },
-                )
-            };
+            let (keys_err, voice_err) = (
+                ChannelHealth::Unavailable {
+                    code: HealthCode::DriverInterfaceInactive,
+                    hint: "接收器按键与语音接口均未打开，请拔插接收器后重试。".to_string(),
+                },
+                ChannelHealth::Unavailable {
+                    code: HealthCode::VoiceChannelUnavailable,
+                    hint: "请拔插接收器后重试。".to_string(),
+                },
+            );
             on_event(SourceEvent::StatusChanged(SourceStatus {
                 source_id: source_id.clone(),
                 transport: TransportKind::UsbDirect,
@@ -599,9 +580,7 @@ fn run_supervisor(
             continue;
         }
 
-        let keys_health = if win_0601_voice_only {
-            ChannelHealth::NotApplicable
-        } else if keys_full_ready {
+        let keys_health = if keys_full_ready {
             ChannelHealth::Ready
         } else if mi01_claimed {
             ChannelHealth::Unavailable {

@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -41,6 +42,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -72,6 +74,7 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -86,6 +89,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -296,6 +302,8 @@ class MainActivity : ComponentActivity() {
             val dark = RhTheme.dark
             LaunchedEffect(dark) { applySystemBars(dark) }
             MaterialTheme(colorScheme = remoteHubColorScheme()) {
+                val focusIndication = remember(dark) { TvFocusAwareIndication(dark = dark) }
+                CompositionLocalProvider(LocalIndication provides focusIndication) {
                 val state by session.uiState.collectAsState()
                 val pickedFile by pickedFileFlow.collectAsState()
                 UpdatePromptHost()
@@ -574,6 +582,7 @@ class MainActivity : ComponentActivity() {
                     },
                     onSetDeviceFormMode = { session.setDeviceFormMode(it) },
                 )
+                }
             }
         }
     }
@@ -935,6 +944,11 @@ private fun RemoteHubApp(
                 onSwitchToPhoneMode = { onSetDeviceFormMode(DeviceFormMode.PHONE) },
             )
             "miniprogram" -> Surface(modifier = Modifier.fillMaxSize(), color = RhTokens.GroupedBg) {
+                val backFocus = remember { FocusRequester() }
+                LaunchedEffect(Unit) {
+                    delay(80)
+                    runCatching { backFocus.requestFocus() }
+                }
                 Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                     Row(
                         modifier = Modifier
@@ -946,7 +960,9 @@ private fun RemoteHubApp(
                         OutlinedButton(
                             onClick = { tvSubPage = "home" },
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                            modifier = Modifier
+                                .focusRequester(backFocus)
+                                .tvFocusHighlight(RoundedCornerShape(10.dp)),
                         ) {
                             Text("← 返回电视主页", fontSize = 13.sp)
                         }
@@ -965,6 +981,11 @@ private fun RemoteHubApp(
                 }
             }
             else -> Surface(modifier = Modifier.fillMaxSize(), color = RhTokens.GroupedBg) {
+                val backFocus = remember { FocusRequester() }
+                LaunchedEffect(Unit) {
+                    delay(80)
+                    runCatching { backFocus.requestFocus() }
+                }
                 Column(modifier = Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding()) {
                     Row(
                         modifier = Modifier
@@ -976,7 +997,9 @@ private fun RemoteHubApp(
                         OutlinedButton(
                             onClick = { tvSubPage = "home" },
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                            modifier = Modifier
+                                .focusRequester(backFocus)
+                                .tvFocusHighlight(RoundedCornerShape(10.dp)),
                         ) {
                             Text("← 返回电视主页", fontSize = 13.sp)
                         }
@@ -1597,7 +1620,11 @@ private fun WizardStepProbeKey(
 
             if (transport == "usb" && !usbConnected) {
                 Spacer(modifier = Modifier.height(12.dp))
-                TextButton(onClick = onRetryUsb) {
+                TextButton(
+                    onClick = onRetryUsb,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                ) {
                     Text("重新请求 USB 权限", fontSize = 14.sp, color = RhTokens.Accent)
                 }
             }
@@ -1610,7 +1637,10 @@ private fun WizardStepProbeKey(
                 containerColor = if (verified) RhTokens.Accent else RhTokens.InkPrimary,
                 contentColor = if (verified) Color.White else RhTokens.Canvas,
             ),
-            modifier = Modifier.fillMaxWidth().height(52.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .tvFocusHighlight(RoundedCornerShape(14.dp)),
         ) {
             Text(
                 text = if (verified) "下一步：拍张照学键" else "跳过测通信，直接去拍照",
@@ -1688,7 +1718,10 @@ private fun WizardStepCapturePhoto(
                 onClick = onTakePhoto,
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = RhTokens.Accent),
-                modifier = Modifier.fillMaxWidth().height(52.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .tvFocusHighlight(RoundedCornerShape(14.dp)),
             ) {
                 Text("打开相机拍照", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             }
@@ -1696,11 +1729,20 @@ private fun WizardStepCapturePhoto(
                 onClick = onPickGallery,
                 shape = RoundedCornerShape(14.dp),
                 border = BorderStroke(1.dp, RhTokens.Divider),
-                modifier = Modifier.fillMaxWidth().height(48.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .tvFocusHighlight(RoundedCornerShape(14.dp)),
             ) {
                 Text("从相册选照片", fontSize = 15.sp, fontWeight = FontWeight.Medium, color = RhTokens.InkPrimary)
             }
-            TextButton(onClick = onSkipPhoto, modifier = Modifier.fillMaxWidth()) {
+            TextButton(
+                onClick = onSkipPhoto,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .tvFocusHighlight(RoundedCornerShape(10.dp)),
+            ) {
                 Text("暂不拍照，直接按键学键", fontSize = 13.sp, color = RhTokens.InkSecondary)
             }
         }
@@ -1942,7 +1984,10 @@ private fun MappingStageTab(
                 onClick = onStartAddRemote,
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = RhTokens.Accent),
-                modifier = Modifier.fillMaxWidth().height(52.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(52.dp)
+                    .tvFocusHighlight(RoundedCornerShape(14.dp)),
             ) {
                 Text("添加遥控器", fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             }
@@ -3480,11 +3525,19 @@ private fun RemotesTab(
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
                             if (remote.transport == "usb" && !state.usbConnected) {
-                                TextButton(onClick = { onReconnectRemote(remote) }) {
+                                TextButton(
+                                    onClick = { onReconnectRemote(remote) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                                ) {
                                     Text("重连", fontSize = 13.sp, color = RhTokens.Accent)
                                 }
                             }
-                            TextButton(onClick = { onDeleteRemote(remote.id) }) {
+                            TextButton(
+                                onClick = { onDeleteRemote(remote.id) },
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                            ) {
                                 Text("删除", fontSize = 13.sp, color = RhTokens.Danger)
                             }
                         }
@@ -3761,7 +3814,9 @@ private fun SettingsTab(
                             },
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = RhTokens.Accent),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvFocusHighlight(RoundedCornerShape(12.dp)),
                         ) {
                             Text("合并导入（推荐 · 保留本机已有）", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -3771,7 +3826,9 @@ private fun SettingsTab(
                                 onImportBackupFile(BackupImportMode.REPLACE)
                             },
                             shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .tvFocusHighlight(RoundedCornerShape(12.dp)),
                         ) {
                             Text("完全覆盖本机配置", fontSize = 14.sp, color = RhTokens.Danger)
                         }
@@ -3779,7 +3836,11 @@ private fun SettingsTab(
                 },
                 confirmButton = {},
                 dismissButton = {
-                    TextButton(onClick = { showImportModeDialog = false }) {
+                    TextButton(
+                        onClick = { showImportModeDialog = false },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                    ) {
                         Text("取消")
                     }
                 },
@@ -3997,12 +4058,18 @@ private fun LanPushBackupDialog(
                 },
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = RhTokens.Accent),
+                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
             ) {
                 Text(if (sending) "发送中…" else "立即推送", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
             }
         },
         dismissButton = {
-            TextButton(enabled = !sending, onClick = onDismiss) {
+            TextButton(
+                enabled = !sending,
+                onClick = onDismiss,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+            ) {
                 Text("关闭")
             }
         },
@@ -4081,7 +4148,10 @@ private fun NoPhotoLearnKeySheet(
                     },
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = RhTokens.Accent),
-                    modifier = Modifier.fillMaxWidth().height(50.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .tvFocusHighlight(RoundedCornerShape(14.dp)),
                 ) {
                     Text("保存该键", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
@@ -4202,6 +4272,7 @@ private fun RemoteSwitcherSheet(
                         onClick = { onRenameActive(renameInput) },
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = RhTokens.InkPrimary, contentColor = RhTokens.Canvas),
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp)),
                     ) {
                         Text("改名")
                     }
@@ -4212,7 +4283,10 @@ private fun RemoteSwitcherSheet(
                 onClick = onStartAddRemote,
                 shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = RhTokens.Accent),
-                modifier = Modifier.fillMaxWidth().height(50.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(50.dp)
+                    .tvFocusHighlight(RoundedCornerShape(14.dp)),
             ) {
                 Text("+ 添加新遥控器", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             }
@@ -4238,6 +4312,13 @@ private fun AccessibilityGuideSheet(
     var adbRunning by remember { mutableStateOf(false) }
     var adbStatusMsg by remember { mutableStateOf<String?>(null) }
     var adbStatusOk by remember { mutableStateOf(false) }
+    val primaryBtnFocus = remember { FocusRequester() }
+    LaunchedEffect(isTvMode) {
+        if (isTvMode) {
+            delay(140)
+            runCatching { primaryBtnFocus.requestFocus() }
+        }
+    }
 
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState, containerColor = RhTokens.Canvas) {
         Column(
@@ -4323,6 +4404,7 @@ private fun AccessibilityGuideSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(46.dp)
+                            .focusRequester(primaryBtnFocus)
                             .tvFocusHighlight(RoundedCornerShape(12.dp)),
                     ) {
                         Text(
@@ -4390,7 +4472,14 @@ private fun AccessibilityGuideSheet(
                     color = RhTokens.Warn,
                     lineHeight = 18.sp,
                 )
-                TextButton(onClick = onGoAppDetails, contentPadding = PaddingValues(0.dp)) {
+                TextButton(
+                    onClick = onGoAppDetails,
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .heightIn(min = 38.dp)
+                        .tvFocusHighlight(RoundedCornerShape(10.dp)),
+                ) {
                     Text("去应用信息页 ›", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = RhTokens.Warn)
                 }
             }
@@ -4409,6 +4498,7 @@ private fun AccessibilityGuideSheet(
                     modifier = Modifier
                         .weight(1f)
                         .height(48.dp)
+                        .then(if (alreadyEnabled) Modifier.focusRequester(primaryBtnFocus) else Modifier)
                         .tvFocusHighlight(RoundedCornerShape(14.dp)),
                 ) {
                     Text("去系统无障碍", fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -4497,7 +4587,7 @@ private fun SettingToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .tvFocusHighlight(RoundedCornerShape(10.dp)) { onCheckedChange(!checked) }
-            .padding(vertical = 4.dp, horizontal = 4.dp),
+            .padding(vertical = 6.dp, horizontal = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -4508,6 +4598,7 @@ private fun SettingToggleRow(
         Switch(
             checked = checked,
             onCheckedChange = onCheckedChange,
+            modifier = Modifier.focusProperties { canFocus = false },
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = RhTokens.Accent,
@@ -4601,14 +4692,26 @@ private fun UpdateSettingsSection() {
             }
             Text(line, fontSize = 13.sp, color = color, lineHeight = 18.sp)
             when (val s = st) {
-                is AppUpdater.State.Available -> Button(onClick = { AppUpdater.startDownload(ctx, s.info) }) {
+                is AppUpdater.State.Available -> Button(
+                    onClick = { AppUpdater.startDownload(ctx, s.info) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp)),
+                ) {
                     Text("下载并安装")
                 }
-                is AppUpdater.State.ReadyToInstall -> Button(onClick = { AppUpdater.install(ctx, s.apk) }) {
+                is AppUpdater.State.ReadyToInstall -> Button(
+                    onClick = { AppUpdater.install(ctx, s.apk) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp)),
+                ) {
                     Text("安装")
                 }
                 is AppUpdater.State.Downloading, AppUpdater.State.Checking -> Unit
-                else -> OutlinedButton(onClick = { AppUpdater.startCheck(ctx) }) {
+                else -> OutlinedButton(
+                    onClick = { AppUpdater.startCheck(ctx) },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp)),
+                ) {
                     Text("检查更新")
                 }
             }
@@ -4647,17 +4750,29 @@ private fun UpdatePromptHost() {
                 title = { Text("发现新版本 ${s.info.version}") },
                 text = { Text("当前是 ${AppUpdater.currentVersion(ctx)}。更新会下载新安装包，核对签名后交给系统安装，原有设置保留。") },
                 confirmButton = {
-                    TextButton(onClick = {
-                        AppUpdater.dismissPrompt(skipVersion = false, ctx = ctx)
-                        following = true
-                        installed = false
-                        AppUpdater.startDownload(ctx, s.info)
-                    }) { Text("立即更新") }
+                    TextButton(
+                        onClick = {
+                            AppUpdater.dismissPrompt(skipVersion = false, ctx = ctx)
+                            following = true
+                            installed = false
+                            AppUpdater.startDownload(ctx, s.info)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                    ) { Text("立即更新") }
                 },
                 dismissButton = {
                     Row {
-                        TextButton(onClick = { AppUpdater.dismissPrompt(skipVersion = true, ctx = ctx) }) { Text("跳过此版本") }
-                        TextButton(onClick = { AppUpdater.dismissPrompt(skipVersion = false, ctx = ctx) }) { Text("以后再说") }
+                        TextButton(
+                            onClick = { AppUpdater.dismissPrompt(skipVersion = true, ctx = ctx) },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                        ) { Text("跳过此版本") }
+                        TextButton(
+                            onClick = { AppUpdater.dismissPrompt(skipVersion = false, ctx = ctx) },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                        ) { Text("以后再说") }
                     }
                 },
             )
@@ -4672,7 +4787,13 @@ private fun UpdatePromptHost() {
                         else "已下载 ${s.percent}%，完成后会自动核对签名并打开系统安装。",
                     )
                 },
-                confirmButton = { TextButton(onClick = { following = false }) { Text("后台下载") } },
+                confirmButton = {
+                    TextButton(
+                        onClick = { following = false },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                    ) { Text("后台下载") }
+                },
             )
         }
         is AppUpdater.State.ReadyToInstall -> if (following) {
@@ -4681,12 +4802,22 @@ private fun UpdatePromptHost() {
                 title = { Text("新版本已下载") },
                 text = { Text("${s.info.version} 已通过签名校验。系统要求先允许本软件「安装未知应用」，允许后回来点安装。") },
                 confirmButton = {
-                    TextButton(onClick = {
-                        installed = AppUpdater.install(ctx, s.apk)
-                        if (installed) following = false
-                    }) { Text("安装") }
+                    TextButton(
+                        onClick = {
+                            installed = AppUpdater.install(ctx, s.apk)
+                            if (installed) following = false
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                    ) { Text("安装") }
                 },
-                dismissButton = { TextButton(onClick = { following = false }) { Text("稍后") } },
+                dismissButton = {
+                    TextButton(
+                        onClick = { following = false },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                    ) { Text("稍后") }
+                },
             )
         }
         is AppUpdater.State.Failed -> if (following) {
@@ -4694,7 +4825,13 @@ private fun UpdatePromptHost() {
                 onDismissRequest = { following = false },
                 title = { Text("更新没有完成") },
                 text = { Text("${s.message}。可以稍后在「设置 → 关于与更新」里重试。") },
-                confirmButton = { TextButton(onClick = { following = false }) { Text("知道了") } },
+                confirmButton = {
+                    TextButton(
+                        onClick = { following = false },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
+                    ) { Text("知道了") }
+                },
             )
         }
         else -> Unit

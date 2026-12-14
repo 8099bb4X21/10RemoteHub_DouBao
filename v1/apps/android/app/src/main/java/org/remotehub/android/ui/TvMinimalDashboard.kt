@@ -41,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -120,7 +121,10 @@ fun DeviceRoleSetupScreen(
                     onClick = { onConfirmMode(selected) },
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = RhTokens.Accent),
-                    modifier = Modifier.fillMaxWidth().height(52.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(52.dp)
+                        .tvFocusHighlight(RoundedCornerShape(14.dp)),
                 ) {
                     Text(
                         text = if (selected == DeviceFormMode.TV) "进入电视大屏模式" else "进入手机 / 平板模式",
@@ -796,7 +800,9 @@ private fun TvCompactStatusCard(
                     Switch(
                         checked = state.remappingEnabled,
                         onCheckedChange = onToggleRemapping,
-                        modifier = Modifier.scale(0.85f),
+                        modifier = Modifier
+                            .scale(0.85f)
+                            .focusProperties { canFocus = false },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = RhTokens.Good,
@@ -852,7 +858,7 @@ private fun TvCompactStatusCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .tvFocusHighlight(RoundedCornerShape(10.dp)) { onToggleRemapping(!state.remappingEnabled) }
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
@@ -875,6 +881,7 @@ private fun TvCompactStatusCard(
                     Switch(
                         checked = state.remappingEnabled,
                         onCheckedChange = onToggleRemapping,
+                        modifier = Modifier.focusProperties { canFocus = false },
                         colors = SwitchDefaults.colors(
                             checkedThumbColor = Color.White,
                             checkedTrackColor = RhTokens.Good,

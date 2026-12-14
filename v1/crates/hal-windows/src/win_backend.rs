@@ -1476,8 +1476,8 @@ mod native {
     }
 
     /// `0416:0602` / `0416:0601` receiver as Windows sees it right now: `(plugged in, taken over)`.
-    /// For `0416:0602`, both `MI_03` and `MI_04` run on WinUSB; for `0416:0601` (XFRB303), only
-    /// `MI_03` runs on WinUSB while `MI_00/01/02/04` remain on HidUsb for regular keys.
+    /// Taken over means both `MI_03` (voice) and `MI_04` (keyboard) run on WinUSB; a `0416:0601`
+    /// taken over by 1.1.x (only `MI_03`) therefore asks for takeover again.
     pub fn usb_receiver_0416_state() -> (bool, bool) {
         const DN_STARTED: u32 = 0x0000_0008;
         let check_on_winusb = |instances: &[String], mi: &str| {
@@ -1496,16 +1496,14 @@ mod native {
                     }
             })
         };
-        let present_0602 = list_present_usb_instances("VID_0416&PID_0602");
-        if !present_0602.is_empty() {
-            return (
-                true,
-                check_on_winusb(&present_0602, "&MI_03") && check_on_winusb(&present_0602, "&MI_04"),
-            );
-        }
-        let present_0601 = list_present_usb_instances("VID_0416&PID_0601");
-        if !present_0601.is_empty() {
-            return (true, check_on_winusb(&present_0601, "&MI_03"));
+        for filter in ["VID_0416&PID_0602", "VID_0416&PID_0601"] {
+            let present = list_present_usb_instances(filter);
+            if !present.is_empty() {
+                return (
+                    true,
+                    check_on_winusb(&present, "&MI_03") && check_on_winusb(&present, "&MI_04"),
+                );
+            }
         }
         (false, false)
     }

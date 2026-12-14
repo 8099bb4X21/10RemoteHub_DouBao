@@ -8,9 +8,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.focusable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,13 +40,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -61,33 +57,6 @@ import androidx.compose.ui.unit.sp
 import org.remotehub.android.R
 import org.remotehub.android.core.AndroidSessionUiState
 import org.remotehub.android.phoneremote.QrCodeEncoder
-
-/**
- * Adds crisp, TV-friendly D-pad focus highlight border & click support without altering phone visuals.
- */
-fun Modifier.tvFocusHighlight(
-    shape: Shape = RoundedCornerShape(14.dp),
-    onClick: (() -> Unit)? = null,
-): Modifier = composed {
-    var focused by remember { mutableStateOf(false) }
-    val base = this
-        .clip(shape)
-        .onFocusChanged { focused = it.isFocused }
-        .then(
-            if (focused) {
-                Modifier
-                    .border(2.5.dp, RhTokens.Accent, shape)
-                    .background(RhTokens.AccentSoft.copy(alpha = 0.45f), shape)
-            } else {
-                Modifier
-            }
-        )
-    if (onClick != null) {
-        base.clickable(onClick = onClick)
-    } else {
-        base.focusable()
-    }
-}
 
 /**
  * Full-page panel for controlling this Android phone / Android TV from the "飞鼠遥控器" WeChat Mini-Program.
@@ -186,6 +155,7 @@ fun PhoneRemoteControlTab(
                         Switch(
                             checked = pr.running,
                             onCheckedChange = onToggleEnabled,
+                            modifier = Modifier.focusProperties { canFocus = false },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color.White,
                                 checkedTrackColor = RhTokens.Good,
@@ -264,6 +234,7 @@ fun PhoneRemoteControlTab(
                                 OutlinedButton(
                                     onClick = onRefreshStatus,
                                     shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
                                 ) {
                                     Text("刷新地址", fontSize = 12.sp)
                                 }
@@ -271,6 +242,7 @@ fun PhoneRemoteControlTab(
                                     OutlinedButton(
                                         onClick = onDisconnectAll,
                                         shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
                                     ) {
                                         Text("断开全部", fontSize = 12.sp, color = RhTokens.Danger)
                                     }
@@ -352,6 +324,7 @@ fun PhoneRemoteControlTab(
                             onClick = { onToggleEnabled(true) },
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = RhTokens.Accent),
+                            modifier = Modifier.tvFocusHighlight(RoundedCornerShape(12.dp)),
                         ) {
                             Text("立即开启扫码遥控", fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
                         }
@@ -392,6 +365,7 @@ fun PhoneRemoteControlTab(
                                     }
                                 },
                                 shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
                             ) {
                                 Text("复制网址", fontSize = 12.sp)
                             }
@@ -626,6 +600,7 @@ private fun StepTwoPairQrCard(
             OutlinedButton(
                 onClick = onRegenerateToken,
                 shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.tvFocusHighlight(RoundedCornerShape(10.dp)),
             ) {
                 Text("换新配对码", fontSize = 12.5.sp)
             }

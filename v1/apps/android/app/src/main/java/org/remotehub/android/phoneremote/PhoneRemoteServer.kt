@@ -412,6 +412,49 @@ class PhoneRemoteServer(
         var moved = false
     }
 
+    /**
+     * Suppresses stray single left-clicks that mobile touchpad clients frequently emit during or
+     * right at the end of two-finger scrolling (e.g. when one finger lifts slightly before the
+     * other and the trailing finger lift is mistaken for a single-finger tap).
+     */
+    internal class PostScrollClickGuard(
+        private val suppressWindowMs: Long = 350L,
+        private val cancelMoveThresholdPx: Float = 32f,
+    ) {
+        private var lastWheelConnId: Long = -1L
+        private var lastWheelAtMs: Long = 0L
+        private var movedSinceWheelPx: Float = 0f
+
+        fun onWheel(connId: Long, nowMs: Long) {
+            lastWheelConnId = connId
+            lastWheelAtMs = nowMs
+            movedSinceWheelPx = 0f
+        }
+
+        fun onMove(connId: Long, dx: Int, dy: Int) {
+            if (connId == lastWheelConnId && lastWheelAtMs > 0L) {
+                movedSinceWheelPx += kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+            }
+        }
+
+        fun onConnClosed(connId: Long) {
+            if (connId == lastWheelConnId) {
+                lastWheelConnId = -1L
+                lastWheelAtMs = 0L
+                movedSinceWheelPx = 0f
+            }
+        }
+
+        fun shouldSuppressClick(connId: Long, button: String, clicks: Int, nowMs: Long): Boolean {
+            if (button != "left" || clicks != 1) return false
+            if (connId != lastWheelConnId || lastWheelAtMs <= 0L) return false
+            val elapsed = nowMs - lastWheelAtMs
+            if (elapsed < 0L || elapsed > suppressWindowMs) return false
+            if (movedSinceWheelPx >= cancelMoveThresholdPx) return false
+            return true
+        }
+    }
+
     private class VoiceBuffer(
         val connId: Long,
         val session: String,
@@ -1321,6 +1364,7 @@ class PhoneRemoteServer(
 
     private fun runWorker(queue: LinkedBlockingQueue<WorkerTask>) {
         val drag = DragTracker()
+        val scrollGuard = PostScrollClickGuard()
         var voiceBuf: VoiceBuffer? = null
         while (true) {
             val task = try {
@@ -1348,13 +1392,14 @@ class PhoneRemoteServer(
                         val dx = sumDx.coerceIn(-4000, 4000)
                         val dy = sumDy.coerceIn(-4000, 4000)
                         if (dx != 0 || dy != 0) {
+                            scrollGuard.onMove(task.connId, dx, dy)
                             host.moveCursor(dx, dy)
                             if (drag.active && drag.connId == task.connId) {
                                 drag.moved = true
                             }
                         }
                     } else {
-                        val reply = executeMessage(task.connId, task.msg, drag, voiceBuf) { nextVoice ->
+                        val reply = executeMessage(task.connId, task.msg, drag, scrollGuard, voiceBuf) { nextVoice ->
                             voiceBuf = nextVoice
                         }
                         task.replyQueue?.offer(reply)
@@ -1364,6 +1409,7 @@ class PhoneRemoteServer(
                     if (drag.active && drag.connId == task.connId) {
                         drag.active = false
                     }
+                    scrollGuard.onConnClosed(task.connId)
                     if (voiceBuf?.connId == task.connId) {
                         voiceBuf = null
                     }
@@ -1377,6 +1423,7 @@ class PhoneRemoteServer(
         connId: Long,
         msg: Map<String, Any?>,
         drag: DragTracker,
+        scrollGuard: PostScrollClickGuard,
         currentVoice: VoiceBuffer?,
         setVoice: (VoiceBuffer?) -> Unit,
     ): Map<String, Any?>? {
@@ -1390,6 +1437,7 @@ class PhoneRemoteServer(
                     val dx = data.intVal("dx").coerceIn(-4000, 4000)
                     val dy = data.intVal("dy").coerceIn(-4000, 4000)
                     if (dx != 0 || dy != 0) {
+                        scrollGuard.onMove(connId, dx, dy)
                         host.moveCursor(dx, dy)
                         if (drag.active && drag.connId == connId) {
                             drag.moved = true
@@ -1400,7 +1448,10 @@ class PhoneRemoteServer(
                 "mouse_click" -> {
                     val btn = data.str("button", "left").lowercase()
                     val clicks = data.intVal("clicks", 1).coerceIn(1, 5)
-                    host.clickCursor(btn, clicks)
+                    val nowMs = System.currentTimeMillis()
+                    if (!scrollGuard.shouldSuppressClick(connId, btn, clicks, nowMs)) {
+                        host.clickCursor(btn, clicks)
+                    }
                     mid?.let { ackEnvelope(it) }
                 }
                 "mouse_down" -> {
@@ -1430,14 +1481,27 @@ class PhoneRemoteServer(
                 "mouse_wheel" -> {
                     val dx = data.intVal("dx").coerceIn(-2000, 2000)
                     val dy = data.intVal("dy").coerceIn(-2000, 2000)
-                    if (dx != 0 || dy != 0) host.scrollWheel(dx, dy)
+                    if (dx != 0 || dy != 0) {
+                        scrollGuard.onWheel(connId, System.currentTimeMillis())
+                        host.scrollWheel(dx, dy)
+                    }
                     mid?.let { ackEnvelope(it) }
                 }
                 "mouse" -> {
                     if (data.str("action") == "click") {
-                        host.clickCursor(data.str("button", "left").lowercase(), data.intVal("clicks", 1).coerceIn(1, 5))
+                        val btn = data.str("button", "left").lowercase()
+                        val clicks = data.intVal("clicks", 1).coerceIn(1, 5)
+                        val nowMs = System.currentTimeMillis()
+                        if (!scrollGuard.shouldSuppressClick(connId, btn, clicks, nowMs)) {
+                            host.clickCursor(btn, clicks)
+                        }
                     } else {
-                        host.moveCursor(data.intVal("dx").coerceIn(-4000, 4000), data.intVal("dy").coerceIn(-4000, 4000))
+                        val dx = data.intVal("dx").coerceIn(-4000, 4000)
+                        val dy = data.intVal("dy").coerceIn(-4000, 4000)
+                        if (dx != 0 || dy != 0) {
+                            scrollGuard.onMove(connId, dx, dy)
+                            host.moveCursor(dx, dy)
+                        }
                     }
                     mid?.let { ackEnvelope(it) }
                 }

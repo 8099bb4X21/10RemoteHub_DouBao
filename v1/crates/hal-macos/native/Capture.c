@@ -194,17 +194,33 @@ int main(int argc, char **argv) {
 
     operation = "validate configuration";
     rc = LIBUSB_ERROR_NOT_SUPPORTED;
-    if (config->bNumInterfaces != 5) goto cleanup;
+    /* Every rejection below names its reason so an exported log shows which batch difference
+     * stopped it (Issue #26: all of them used to collapse into one "-12"). */
+    if (config->bNumInterfaces != 5) { trace("layout_interface_count", config->bNumInterfaces, rc); goto cleanup; }
     for (int i = 0; i < config->bNumInterfaces; ++i) {
         const struct libusb_interface *group = &config->interface[i];
         for (int a = 0; a < group->num_altsetting; ++a) {
             const struct libusb_interface_descriptor *iface = &group->altsetting[a];
             if (iface->bAlternateSetting) continue;
             int number = iface->bInterfaceNumber;
-            if (number > 4 || seen[number] || iface->bInterfaceClass != 3) goto cleanup;
+            printf("{\"type\":\"debug\",\"event\":\"layout_interface\",\"phase\":%d,\"code\":0,"
+                   "\"class\":%d,\"report_length\":%d,\"endpoints\":\"",
+                   number, iface->bInterfaceClass, report_length(iface));
+            for (int e = 0; e < iface->bNumEndpoints; ++e)
+                printf("%s%02x/%d/%d", e ? " " : "", iface->endpoint[e].bEndpointAddress,
+                       iface->endpoint[e].bmAttributes & 3, iface->endpoint[e].wMaxPacketSize);
+            puts("\"}");
+            if (number > 4 || seen[number] || iface->bInterfaceClass != 3) {
+                trace("layout_interface_rejected", number, rc); goto cleanup;
+            }
             seen[number] = 1;
             report_lengths[number] = report_length(iface);
-            if (report_lengths[number] < 0) goto cleanup;
+            int has_in = 0;
+            for (int e = 0; e < iface->bNumEndpoints; ++e) has_in |= iface->endpoint[e].bEndpointAddress & 0x80;
+            /* A placeholder interface with no IN pipe and no HID descriptor carries nothing to read
+             * (reported on an XFDA400_B unit with 0-endpoint interfaces 0 and 2): skip it. */
+            if (report_lengths[number] < 0 && !has_in) report_lengths[number] = 0;
+            if (report_lengths[number] < 0) { trace("layout_report_length", number, rc); goto cleanup; }
             for (int e = 0; e < iface->bNumEndpoints; ++e) {
                 const struct libusb_endpoint_descriptor *ep = &iface->endpoint[e];
                 int type = ep->bmAttributes & 3;
@@ -216,13 +232,17 @@ int main(int argc, char **argv) {
                     voice_out_type = type;
                 }
                 if (!(ep->bEndpointAddress & 0x80)) continue;
-                if (reader_count >= 8 || (type != 2 && type != 3) || !ep->wMaxPacketSize || ep->wMaxPacketSize > 64) goto cleanup;
+                if (reader_count >= 8 || (type != 2 && type != 3) || !ep->wMaxPacketSize || ep->wMaxPacketSize > 64) {
+                    trace("layout_in_endpoint", number, ep->bEndpointAddress); goto cleanup;
+                }
                 readers[reader_count++] = (Reader){.endpoint = ep->bEndpointAddress,
                     .type = type, .interface = number, .size = ep->wMaxPacketSize};
             }
         }
     }
-    if (!voice_in || !voice_out || !seen[0] || !seen[1] || !seen[2] || !seen[3] || !seen[4]) goto cleanup;
+    if (!voice_in || !voice_out) { trace("layout_voice_pipes", voice_in, voice_out); goto cleanup; }
+    for (int number = 0; number < 5; ++number)
+        if (!seen[number]) { trace("layout_interface_missing", number, rc); goto cleanup; }
     operation = "capture receiver";
     /* macOS captures the entire device once, including all HID interfaces.
      * If the device was just recovered from unconfigured state, no kernel driver
@@ -242,6 +262,7 @@ int main(int argc, char **argv) {
         rc = libusb_claim_interface(handle, number);
         if (rc) goto cleanup;
         claimed[number] = 1;
+        if (!report_lengths[number]) { trace("descriptor_none", number, 0); continue; }
         unsigned char descriptor[1024];
         snprintf(descriptor_operation, sizeof descriptor_operation,
                  "read HID descriptor interface %d length %d", number, report_lengths[number]);

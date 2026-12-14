@@ -1,7 +1,7 @@
 /* Deterministic USB fixture for v1 native/Capture.c (ported from v0.3.1 desktop/native/tests).
  * No link to libusb, root, launchd or real hardware.
  * Build: clang -std=c11 -I"$(brew --prefix libusb)/include/libusb-1.0" capture_test.c -o /tmp/capture_test
- * Run:   for s in 0 1 2 3 4 5 6 7 8 9 10 11 12 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28; do /tmp/capture_test $s || echo FAIL $s; done */
+ * Run:   for s in 0 1 2 3 4 5 6 7 8 9 10 11 12 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do /tmp/capture_test $s || echo FAIL $s; done */
 #include <libusb.h>
 #include <assert.h>
 #include <fcntl.h>
@@ -101,6 +101,10 @@ int libusb_get_active_config_descriptor(libusb_device *d, struct libusb_config_d
         endpoints[4].bEndpointAddress = 0x05; endpoints[4].bmAttributes = 2; endpoints[4].wMaxPacketSize = 64;
     }
     interfaces[3].bNumEndpoints = 2;
+    // Scenario 29: XFDA400_B unit whose interfaces 0 and 2 have no endpoints and no HID descriptor (Issue #26).
+    // Scenario 30: an interface WITH an IN pipe but no HID descriptor is still rejected before capture.
+    if (scenario == 29) for (int i = 0; i <= 2; i += 2) { interfaces[i].bNumEndpoints = 0; interfaces[i].extra_length = 0; }
+    if (scenario == 30) interfaces[1].extra_length = 0;
     configuration.bNumInterfaces = scenario == 1 ? 4 : 5; configuration.interface = groups;
     *out = &configuration; return 0;
 }
@@ -183,7 +187,8 @@ int libusb_handle_events_timeout(libusb_context *ctx, struct timeval *wait) {
     (void)ctx; assert(wait->tv_sec == 0 && wait->tv_usec <= 20000);
     int pending_count = 0;
     for (int i = 0; i < 16; ++i) pending_count += pending_transfers[i] != NULL;
-    if (!cancelled) assert(pending_count >= 4); // one completed read may await re-arming
+    // One completed read may await re-arming; scenario 29 has only 3 readers (IF0/IF2 are empty).
+    if (!cancelled) assert(pending_count >= (scenario == 29 ? 2 : 4));
     for (int i = 0; i < 16; ++i) {
         struct libusb_transfer *t = pending_transfers[i];
         if (!t) continue;
@@ -293,7 +298,7 @@ const char *libusb_error_name(int code) { (void)code; return "fixture-error"; }
 int main(int argc, char **argv) {
     scenario = argc > 1 ? atoi(argv[1]) : 0;
     int rc = collector_main(1, argv);
-    if (scenario == 1 || scenario == 4) { assert(rc && !detached && !claims); }
+    if (scenario == 1 || scenario == 4 || scenario == 30) { assert(rc && !detached && !claims); }
     else if (scenario == 2) { assert(rc && claims == 2 && releases == 2 && restored == 1); }
     // Short non-empty HID descriptors are accepted (alpha.58); all-timeout still fails after all 5 interfaces.
     else if (scenario == 5) { assert(!rc && detached == 1 && claims == 5 && releases == 5 && restored == 1); }
@@ -328,5 +333,6 @@ int main(int argc, char **argv) {
     if (scenario == 27) assert(!rc && hb_0601_out >= 1 && vendor_requests_out == 2 && start_acks_out == 1 && audio == 3 && stops == 1 && xfrb_end_sent == 1);
     // XFDA400_B mid-take bounced 01 82 03 ... 01 00 78 must be ACKed with 01 82 01 00 without interrupting audio.
     if (scenario == 28) assert(!rc && bounce_vendor_sent == 1 && vendor_requests_out == 2 && start_acks_out == 1 && audio == 3 && stops == 1);
+    if (scenario == 29) assert(!rc && claims == 5 && descriptor_reads == 3 && audio > 0);
     return 0;
 }

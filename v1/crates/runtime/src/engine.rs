@@ -869,7 +869,7 @@ impl RuntimeEngine {
         // while keeping voice health decoupled.
         let mi04_unclaimed = self.active_remote_uses_0416()
             && pool.iter().any(|st| {
-                st.source_id == "usb:0416:0602"
+                is_usb_0416_source_id(&st.source_id)
                     && matches!(
                         st.keys,
                         ChannelHealth::Unavailable {
@@ -902,7 +902,7 @@ impl RuntimeEngine {
             }
         }
         if mi04_unclaimed && best_keys.is_none() {
-            if let Some(&usb_st) = pool.iter().find(|st| st.source_id == "usb:0416:0602") {
+            if let Some(&usb_st) = pool.iter().find(|st| is_usb_0416_source_id(&st.source_id)) {
                 let mut merged = usb_st.clone();
                 if let ChannelHealth::Unavailable { ref mut hint, .. } = merged.keys {
                     let has_shared_hid = pool
@@ -3803,7 +3803,8 @@ mod tests {
         eng.library.remotes = vec![remote];
         eng.library.active = "r0601".into();
 
-        // Windows Raw Input reports keys Ready while MI_03 is not yet on WinUSB.
+        // A receiver taken over by 1.1.x on Windows has only MI_03 on WinUSB: Raw Input still sees
+        // the keyboard, but it must not mask the unclaimed MI_04 (Issue #25) with a green status.
         eng.handle_source_event(
             SourceEvent::StatusChanged(SourceStatus {
                 source_id: "win:raw_input".into(),
@@ -3820,42 +3821,38 @@ mod tests {
             SourceEvent::StatusChanged(SourceStatus {
                 source_id: "usb:0416:0601".into(),
                 transport: TransportKind::UsbDirect,
-                keys: ChannelHealth::NotApplicable,
-                voice: ChannelHealth::Unavailable {
+                keys: ChannelHealth::Unavailable {
                     code: HealthCode::DriverInterfaceInactive,
-                    hint: "MI_03 needs WinUSB".into(),
+                    hint: "MI_04 needs WinUSB".into(),
                 },
+                voice: ChannelHealth::Ready,
                 exclusive_keys: false,
             }),
             200,
             &plat,
         );
-        assert!(eng.status.keys_ready(), "regular keys stay ready via Raw Input");
+        assert!(!eng.status.keys_ready(), "unclaimed MI_04 must surface");
         assert!(
-            matches!(
-                eng.status.voice,
-                ChannelHealth::Unavailable {
-                    code: HealthCode::DriverInterfaceInactive,
-                    ..
-                }
-            ),
-            "unavailable MI_03 voice status must surface instead of being hidden as NotApplicable"
+            matches!(&eng.status.keys, ChannelHealth::Unavailable { hint, .. } if hint.contains("部分按键")),
+            "shared Raw Input keys are reported as partial"
         );
+        assert!(eng.status.voice_ready());
 
-        // Once MI_03 is claimed on WinUSB, both keys and voice are Ready.
+        // Once MI_04 is claimed on WinUSB as well, keys are exclusive and Ready.
         eng.handle_source_event_from(
             Some("usb:0416:0601"),
             SourceEvent::StatusChanged(SourceStatus {
                 source_id: "usb:0416:0601".into(),
                 transport: TransportKind::UsbDirect,
-                keys: ChannelHealth::NotApplicable,
+                keys: ChannelHealth::Ready,
                 voice: ChannelHealth::Ready,
-                exclusive_keys: false,
+                exclusive_keys: true,
             }),
             300,
             &plat,
         );
         assert!(eng.status.keys_ready());
+        assert!(eng.status.exclusive_keys);
         assert!(eng.status.voice_ready());
 
         // Pressing the physical voice key emits `VoiceStart` directly without a separate HID key.
