@@ -126,7 +126,15 @@ interface PhoneRemoteHost {
     fun webSaveBinding(remoteId: String, bindingMap: Map<String, Any?>): Result<Map<String, Any?>> =
         Result.failure(UnsupportedOperationException("当前设备不支持网页保存按键"))
     fun webDeleteBinding(remoteId: String, bindingId: String): Boolean = false
-    fun webSaveAppLayer(remoteId: String, packageName: String, appName: String, enabled: Boolean): Result<Map<String, Any?>> =
+    fun webSaveAppLayer(
+        remoteId: String,
+        packageName: String,
+        appName: String,
+        enabled: Boolean,
+        passthrough: Boolean? = null,
+        copyFromLayerId: String = "",
+        overwrite: Boolean = false,
+    ): Result<Map<String, Any?>> =
         Result.failure(UnsupportedOperationException("当前设备不支持网页保存应用层"))
     fun webDeleteAppLayer(remoteId: String, layerId: String): Boolean = false
     fun webSaveLayerOverride(
@@ -1029,11 +1037,19 @@ class PhoneRemoteServer(
             req.method == "POST" && req.path == "/api/layers/save" -> {
                 if (!requireHttpToken(req, output)) return
                 val parsed = MiniJson.parseObject(String(req.body, Charsets.UTF_8)) ?: emptyMap()
+                val passthroughOpt = if (parsed.containsKey("passthrough")) {
+                    parsed.boolVal("passthrough", false)
+                } else {
+                    null
+                }
                 val res = host.webSaveAppLayer(
                     parsed.str("remoteId"),
                     parsed.str("packageName"),
                     parsed.str("appName"),
                     parsed.boolVal("enabled", true),
+                    passthroughOpt,
+                    parsed.str("copyFromLayerId"),
+                    parsed.boolVal("overwrite", false),
                 )
                 res.fold(
                     onSuccess = { layer ->

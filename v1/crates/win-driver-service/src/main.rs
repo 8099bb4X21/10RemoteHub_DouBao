@@ -2,7 +2,7 @@
 //!
 //! Invoked with:
 //! - `--install-takeover [--instance ID] [--vid HEX --pid HEX] [--out PATH]` to bind ONLY the
-//!   explicitly targeted physical USB device's interfaces (`MI_03`/`MI_04` for `0416:0602` / `0416:0601`, or the
+//!   explicitly targeted physical USB device's interfaces (`MI_01`/`MI_03`/`MI_04` for `0416:0602` / `0416:0601`, or the
 //!   targeted Bluetooth dongle / receiver) with Microsoft's official `winusb.inf`, verifying
 //!   `DeviceInterfaceGUIDs`, keyboard safety, and truthful exit codes & JSON receipts.
 //! - `--uninstall-restore [--instance ID | --vid HEX --pid HEX | --all-managed] [--out PATH]` to
@@ -15,7 +15,10 @@
 //! - `--smoke` for offline build verification without touching hardware.
 
 use clap::Parser;
-use remotehub_hal_windows::{LEGACY_SHARED_INTERFACE_GUID, MANAGED_REGISTRY_TAG, interface_guid_for};
+use remotehub_hal_windows::{
+    LEGACY_SHARED_INTERFACE_GUID, MANAGED_REGISTRY_TAG, interface_guid_for,
+    is_0416_takeover_interface,
+};
 use serde_json::{Value, json};
 #[cfg(any(target_os = "windows", test))]
 use sha2::{Digest, Sha256};
@@ -88,6 +91,18 @@ struct Args {
     /// Run as the 补键组件 service (started by the Service Control Manager)
     #[arg(long)]
     keytap_service: bool,
+    /// Install the optional WinUHid UMDF virtual keyboard driver & service; needs elevation
+    #[arg(long)]
+    install_winuhid: bool,
+    /// Optional explicit directory containing WinUHidDriver.inf/.cat/.dll and WinUHidCertificate.cer
+    #[arg(long)]
+    winuhid_dir: Option<PathBuf>,
+    /// Stop and remove the optional WinUHid virtual keyboard service & driver; needs elevation
+    #[arg(long)]
+    uninstall_winuhid: bool,
+    /// Run as the optional WinUHid virtual keyboard LocalSystem service (started by SCM)
+    #[arg(long)]
+    winuhid_service: bool,
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -250,6 +265,41 @@ fn extract_vid_pid_from_instance(inst: &str) -> Option<(u16, u16)> {
     Some((v, p))
 }
 
+/// Hard eligibility guard for `--install-takeover`: ONLY dedicated `0416:0602` / `0416:0601`
+/// receivers and external USB Bluetooth HCI dongles may ever be switched to WinUSB.
+/// Standard USB HID / USB-audio-mic remotes (such as `1915:1025`, where `MI_00` is a USB Audio
+/// Class microphone) MUST be refused so WinUSB never disables the user's microphone or input devices.
+#[cfg(any(target_os = "windows", test))]
+fn validate_takeover_eligibility<FBt, FAudio>(
+    pair: Option<(u16, u16)>,
+    targets: &[String],
+    target_label: &str,
+    is_bt_hci: FBt,
+    is_usb_audio: FAudio,
+) -> Result<(), String>
+where
+    FBt: Fn(&str) -> bool,
+    FAudio: Fn(&str) -> bool,
+{
+    let is_0416_receiver = pair.is_some_and(|(v, p)| v == 0x0416 && matches!(p, 0x0602 | 0x0601));
+    if is_0416_receiver {
+        return Ok(());
+    }
+    if targets.iter().any(|t| is_usb_audio(t)) {
+        return Err(format!(
+            "目标设备（{target_label}）包含标准 USB 音频/麦克风接口，不能切换为 WinUSB 接管，否则麦克风会失效。"
+        ));
+    }
+    let is_bt_hci_all = !targets.is_empty() && targets.iter().all(|t| is_bt_hci(t));
+    let is_known_bt = pair.is_some_and(|(v, p)| is_known_bt_dongle(v, p));
+    if is_bt_hci_all || is_known_bt {
+        return Ok(());
+    }
+    Err(format!(
+        "该 USB 设备（{target_label}）使用系统标准驱动即可正常工作，无需且不支持切换为 WinUSB 接管。"
+    ))
+}
+
 /// Pure, cross-platform target resolution for `--install-takeover` so per-instance scoping,
 /// composite parent matching, and multi-device ambiguity refusal are unit-tested on every OS.
 #[cfg(any(target_os = "windows", test))]
@@ -292,11 +342,10 @@ fn select_takeover_targets_inner(
                 .iter()
                 .filter(|id| {
                     let up = id.to_ascii_uppercase();
-                    // Both receivers: voice `MI_03` and the keyboard `MI_04`. `0416:0601` once kept
-                    // `MI_04` on HidUsb, but a low-level hook cannot hold back a shared HID key per
-                    // device without also losing its Raw Input (Issue #25: arrows worked once).
-                    let iface_match = up.contains("MI_03") || up.contains("MI_04");
-                    iface_match
+                    // Both receivers: Consumer media/Home `MI_01` (Issue #27: Home on HidUsb opens
+                    // the browser via WM_APPCOMMAND), voice `MI_03`, and keyboard `MI_04` (Issue #25).
+                    // `MI_00` and `MI_02` (mouse/placeholder) remain untouched.
+                    is_0416_takeover_interface(&up)
                         && (up == up_req
                             || parent_of(id)
                                 .is_some_and(|p| p.to_ascii_uppercase() == target_parent_up))
@@ -364,10 +413,7 @@ fn select_takeover_targets_inner(
     let candidates: Vec<String> = if is_0416_0602 || is_0416_0601 {
         matches
             .into_iter()
-            .filter(|id| {
-                let up = id.to_ascii_uppercase();
-                up.contains("MI_03") || up.contains("MI_04")
-            })
+            .filter(|id| is_0416_takeover_interface(id))
             .collect()
     } else {
         let has_mi = matches
@@ -737,6 +783,62 @@ fn main() -> ExitCode {
         return ExitCode::from(2);
     }
 
+    if args.winuhid_service {
+        #[cfg(target_os = "windows")]
+        return match remotehub_hal_windows::run_winuhid_service() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("{e}");
+                ExitCode::from(1)
+            }
+        };
+        #[cfg(not(target_os = "windows"))]
+        return ExitCode::from(2);
+    }
+
+    if args.install_winuhid || args.uninstall_winuhid {
+        #[cfg(target_os = "windows")]
+        {
+            let action = if args.install_winuhid {
+                "install_winuhid"
+            } else {
+                "uninstall_winuhid"
+            };
+            let result = if args.install_winuhid {
+                let dir = args
+                    .winuhid_dir
+                    .clone()
+                    .or_else(remotehub_hal_windows::default_bundled_winuhid_dir);
+                match (dir, std::env::current_exe()) {
+                    (Some(src_dir), Ok(exe)) => remotehub_hal_windows::install_winuhid(&src_dir, &exe)
+                        .map(|msg| json!({ "ok": true, "action": action, "message": msg })),
+                    (None, _) => Err(
+                        "未找到随包内置的 WinUHid 驱动文件（winuhid\\WinUHidDriver.inf 等），请使用官方完整安装包安装。".into(),
+                    ),
+                    (_, Err(e)) => Err(format!("无法定位服务程序路径：{e}")),
+                }
+            } else {
+                remotehub_hal_windows::uninstall_winuhid()
+                    .map(|msg| json!({ "ok": true, "action": action, "message": msg }))
+            };
+            let (payload, code) = match result {
+                Ok(p) => (p, ExitCode::SUCCESS),
+                Err(e) if args.best_effort => (
+                    json!({ "ok": false, "action": action, "message": e }),
+                    ExitCode::SUCCESS,
+                ),
+                Err(e) => (
+                    json!({ "ok": false, "action": action, "message": e }),
+                    ExitCode::from(1),
+                ),
+            };
+            emit_result(&args.out, &payload);
+            return code;
+        }
+        #[cfg(not(target_os = "windows"))]
+        return ExitCode::from(2);
+    }
+
     if args.install_vbcable {
         #[cfg(target_os = "windows")]
         {
@@ -963,7 +1065,7 @@ fn main() -> ExitCode {
         {
             use remotehub_hal_windows::{
                 LiveWindowsDriverBackend, WinUsbBackend, has_other_keyboard_device,
-                is_usb_bt_hci_instance, list_present_usb_instances_checked,
+                is_usb_audio_instance, is_usb_bt_hci_instance, list_present_usb_instances_checked,
             };
             let mut backend = LiveWindowsDriverBackend;
             let vid = parse_hex_u16(args.vid.as_deref());
@@ -1024,6 +1126,25 @@ fn main() -> ExitCode {
                 } else {
                     ExitCode::FAILURE
                 };
+            }
+
+            if let Err(msg) = validate_takeover_eligibility(
+                pair,
+                &targets,
+                &target_label,
+                is_usb_bt_hci_instance,
+                is_usb_audio_instance,
+            ) {
+                let payload = json!({
+                    "ok": false,
+                    "action": "install_takeover",
+                    "target": target_label,
+                    "targets_found": targets.len(),
+                    "message": msg,
+                    "outcomes": [],
+                });
+                emit_result(&args.out, &payload);
+                return ExitCode::FAILURE;
             }
 
             // Only grant Bluetooth dongle exemptions when BOTH VID:PID matches a verified external
@@ -1355,8 +1476,12 @@ mod tests {
     #[test]
     fn takeover_and_restore_strictly_scope_to_selected_instance_and_refuse_unscoped() {
         let present = vec![
+            "USB\\VID_0416&PID_0602&MI_00\\PORTA_0".to_string(),
+            "USB\\VID_0416&PID_0602&MI_01\\PORTA_1".to_string(),
+            "USB\\VID_0416&PID_0602&MI_02\\PORTA_2".to_string(),
             "USB\\VID_0416&PID_0602&MI_03\\PORTA_3".to_string(),
             "USB\\VID_0416&PID_0602&MI_04\\PORTA_4".to_string(),
+            "USB\\VID_0416&PID_0602&MI_01\\PORTB_1".to_string(),
             "USB\\VID_0416&PID_0602&MI_03\\PORTB_3".to_string(),
             "USB\\VID_0416&PID_0602&MI_04\\PORTB_4".to_string(),
         ];
@@ -1370,7 +1495,7 @@ mod tests {
                 .is_err()
         );
 
-        // 3. Explicit --instance for PORTA targets ONLY PORTA's MI_03 and MI_04 (never PORTB!)
+        // 3. Explicit --instance for PORTA targets ONLY PORTA's MI_01, MI_03 and MI_04 (never MI_00/MI_02 or PORTB!)
         let (scoped, pair) = select_takeover_targets(
             &present,
             Some("USB\\VID_0416&PID_0602\\PORTA"),
@@ -1384,6 +1509,7 @@ mod tests {
         assert_eq!(
             scoped,
             vec![
+                "USB\\VID_0416&PID_0602&MI_01\\PORTA_1".to_string(),
                 "USB\\VID_0416&PID_0602&MI_03\\PORTA_3".to_string(),
                 "USB\\VID_0416&PID_0602&MI_04\\PORTA_4".to_string(),
             ]
@@ -1406,9 +1532,17 @@ mod tests {
             .is_err()
         );
 
-        // 5. Explicit --instance restore touches ONLY PORTA (never PORTB!)
+        // 5. Explicit --instance restore touches ONLY PORTA managed interfaces (never PORTB!)
+        let managed = vec![
+            "USB\\VID_0416&PID_0602&MI_01\\PORTA_1".to_string(),
+            "USB\\VID_0416&PID_0602&MI_03\\PORTA_3".to_string(),
+            "USB\\VID_0416&PID_0602&MI_04\\PORTA_4".to_string(),
+            "USB\\VID_0416&PID_0602&MI_01\\PORTB_1".to_string(),
+            "USB\\VID_0416&PID_0602&MI_03\\PORTB_3".to_string(),
+            "USB\\VID_0416&PID_0602&MI_04\\PORTB_4".to_string(),
+        ];
         let restored = select_restore_targets(
-            &present,
+            &managed,
             &[],
             &RestoreQuery {
                 requested_instance: Some("USB\\VID_0416&PID_0602\\PORTA"),
@@ -1423,6 +1557,7 @@ mod tests {
         assert_eq!(
             restored,
             vec![
+                "USB\\VID_0416&PID_0602&MI_01\\PORTA_1".to_string(),
                 "USB\\VID_0416&PID_0602&MI_03\\PORTA_3".to_string(),
                 "USB\\VID_0416&PID_0602&MI_04\\PORTA_4".to_string(),
             ]
@@ -1430,7 +1565,7 @@ mod tests {
 
         // 6. Explicit --all-managed restores all managed devices (for NSIS uninstall)
         let all = select_restore_targets(
-            &present,
+            &managed,
             &[],
             &RestoreQuery {
                 requested_instance: None,
@@ -1442,14 +1577,14 @@ mod tests {
             mock_parent,
         )
         .unwrap();
-        assert_eq!(all.len(), 4);
+        assert_eq!(all.len(), 6);
 
         // 7. Known Bluetooth dongles are recognized distinctly from generic HID receivers
         assert!(is_known_bt_dongle(0x0BDA, 0xB761));
         assert!(is_known_bt_dongle(0x0BDA, 0x8771));
         assert!(!is_known_bt_dongle(0x0416, 0x0602));
 
-        // 8. `0416:0601` (XFRB303) binds MI_03 + MI_04 like 0602 (MI_00/01/02 stay on HidUsb)
+        // 8. `0416:0601` (XFRB303) binds MI_01 + MI_03 + MI_04 like 0602 (MI_00/02 stay on HidUsb)
         let present_0601 = vec![
             "USB\\VID_0416&PID_0601&MI_00\\X0".to_string(),
             "USB\\VID_0416&PID_0601&MI_01\\X1".to_string(),
@@ -1470,6 +1605,7 @@ mod tests {
         assert_eq!(
             targets_0601,
             vec![
+                "USB\\VID_0416&PID_0601&MI_01\\X1".to_string(),
                 "USB\\VID_0416&PID_0601&MI_03\\X3".to_string(),
                 "USB\\VID_0416&PID_0601&MI_04\\X4".to_string(),
             ]
@@ -1934,5 +2070,59 @@ mod tests {
         assert!(!remotehub_hal_windows::has_bt_hci_compatible_id(&[
             "USB\\Class_FF&SubClass_FF&Prot_FF".to_string()
         ]));
+        assert!(remotehub_hal_windows::has_usb_audio_compatible_id(&[
+            "USB\\COMPAT_VID_1915&Class_01&SubClass_01&Prot_00".to_string()
+        ]));
+        assert!(remotehub_hal_windows::has_usb_audio_compatible_id(&[
+            "USB\\Class_01".to_string()
+        ]));
+        assert!(!remotehub_hal_windows::has_usb_audio_compatible_id(&[
+            "USB\\Class_03&SubClass_01&Prot_01".to_string()
+        ]));
+
+        // Standard USB audio-mic remote (1915:1025) MUST be refused by WinUSB takeover guard:
+        let usb_mic_targets = vec!["USB\\VID_1915&PID_1025&MI_00\\6&5A209E8&0&0000".to_string()];
+        assert!(
+            validate_takeover_eligibility(
+                Some((0x1915, 0x1025)),
+                &usb_mic_targets,
+                "1915:1025",
+                |_| false,
+                |_| true,
+            )
+            .is_err()
+        );
+        // Generic non-0416 USB HID remote MUST also be refused:
+        assert!(
+            validate_takeover_eligibility(
+                Some((0x1915, 0x1025)),
+                &["USB\\VID_1915&PID_1025&MI_02\\6&5A209E8&0&0002".to_string()],
+                "1915:1025",
+                |_| false,
+                |_| false,
+            )
+            .is_err()
+        );
+        // 0416:0602 and verified BT HCI dongles remain allowed:
+        assert!(
+            validate_takeover_eligibility(
+                Some((0x0416, 0x0602)),
+                &["USB\\VID_0416&PID_0602&MI_03\\X".to_string()],
+                "0416:0602",
+                |_| false,
+                |_| false,
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_takeover_eligibility(
+                Some((0x0A12, 0x0001)),
+                &["USB\\VID_0A12&PID_0001\\X".to_string()],
+                "0A12:0001",
+                |_| true,
+                |_| false,
+            )
+            .is_ok()
+        );
     }
 }

@@ -1680,6 +1680,10 @@ pub struct AppLayer {
     pub name: String,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// When true, 10RemoteHub pauses key interception and remapping while this app is focused
+    /// (Issue #31: apps that natively handle remote controls).
+    #[serde(default)]
+    pub passthrough: bool,
     #[serde(default)]
     pub overrides: BTreeMap<String, BTreeMap<GestureSlot, Action>>,
 }

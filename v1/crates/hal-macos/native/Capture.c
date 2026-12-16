@@ -418,6 +418,11 @@ int main(int argc, char **argv) {
              * that 1.8 ms later (盒子USB抓包原始数据.txt:4177), and the voice key then arrives as
              * 01 82 03. Unanswered, or answered with a voice handshake, the remote kept its LED
              * on and no key or voice reached the host (2026-11-27 12:45 and 19:18). */
+            /* The receiver's own voice key report (press byte 6 = 1, release = 0). Batch XFDA400_B
+             * sends no HID code for the key, so the app merges this with `hid:7:62` itself. */
+            if (!is_pid_0601 && transferred >= 3 && bytes[0] == 1 && bytes[1] == 0x82 && (bytes[2] & 0x0f) == 3)
+                printf("{\"type\":\"voice_key\",\"down\":%s}\n",
+                       transferred >= 7 && bytes[6] == 0 ? "false" : "true");
             if (!is_pid_0601 && transferred >= 3 && bytes[0] == 1 && bytes[1] == 0x86 && bytes[2]) {
                 trace("remote_announce", phase, bytes[3]);
                 rc = send_frame(handle, 5, 0, 1, 1, 1);

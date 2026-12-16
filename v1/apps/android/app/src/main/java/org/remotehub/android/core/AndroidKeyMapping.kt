@@ -317,10 +317,10 @@ object AndroidKeyComboCatalog {
 
     val PRESETS: List<AndroidKeyComboPreset> = listOf(
         AndroidKeyComboPreset("ctrl+w", "Ctrl + W", "三星 DeX / 镜像模式切换"),
-        AndroidKeyComboPreset("ctrl+c", "Ctrl + C", "复制（未 Root 输入框内也可用）"),
-        AndroidKeyComboPreset("ctrl+v", "Ctrl + V", "粘贴（未 Root 输入框内也可用）"),
-        AndroidKeyComboPreset("ctrl+x", "Ctrl + X", "剪切（未 Root 输入框内也可用）"),
-        AndroidKeyComboPreset("ctrl+a", "Ctrl + A", "全选（未 Root 输入框内也可用）"),
+        AndroidKeyComboPreset("ctrl+c", "Ctrl + C", "复制（输入框内免授权也可用）"),
+        AndroidKeyComboPreset("ctrl+v", "Ctrl + V", "粘贴（输入框内免授权也可用）"),
+        AndroidKeyComboPreset("ctrl+x", "Ctrl + X", "剪切（输入框内免授权也可用）"),
+        AndroidKeyComboPreset("ctrl+a", "Ctrl + A", "全选（输入框内免授权也可用）"),
         AndroidKeyComboPreset("ctrl+z", "Ctrl + Z", "撤销"),
         AndroidKeyComboPreset("alt+tab", "Alt + Tab", "切换窗口"),
         AndroidKeyComboPreset("meta+d", "Win + D", "返回桌面"),
@@ -717,9 +717,122 @@ data class AndroidAppLayer(
     val packageName: String,
     val appName: String,
     val enabled: Boolean = true,
+    /**
+     * When true, 10RemoteHub temporarily pauses key interception and remapping whenever this app
+     * is in the foreground, passing every remote key straight through to the app (ideal for TV /
+     * remote-native apps like MyDouyin, Kodi, games).
+     */
+    val passthrough: Boolean = false,
     /** Keyed by `AndroidKeyBinding.id`. */
     val overrides: Map<String, AndroidLayerOverride> = emptyMap(),
 )
+
+/**
+ * Pure, testable deep-copy helper for duplicating one App Layer's key overrides into another App
+ * Layer (like cloning a worksheet tab in Excel), guaranteeing independence and pruning dangling
+ * binding references.
+ */
+object AndroidAppLayerCopier {
+    fun copyOverrides(
+        source: AndroidAppLayer,
+        validBindingIds: Set<String>? = null,
+    ): Map<String, AndroidLayerOverride> {
+        val out = LinkedHashMap<String, AndroidLayerOverride>(source.overrides.size)
+        for ((bindingId, ov) in source.overrides) {
+            if (validBindingIds != null && bindingId !in validBindingIds) continue
+            if (ov.isEmpty) continue
+            out[bindingId] = AndroidLayerOverride(
+                single = ov.single?.copy(),
+                doubleTap = ov.doubleTap?.copy(),
+                longPress = ov.longPress?.copy(),
+            )
+        }
+        return out
+    }
+
+    /**
+     * Applies creating or copying an app layer onto [remote].
+     * Returns `(updatedRemote, targetLayer, copiedCount, existedBefore)`.
+     */
+    data class ApplyResult(
+        val remote: AndroidRemoteProfile,
+        val targetLayer: AndroidAppLayer,
+        val copiedCount: Int,
+        val existedBefore: Boolean,
+        val sourceLayerName: String? = null,
+    )
+
+    fun upsertLayer(
+        remote: AndroidRemoteProfile,
+        packageName: String,
+        appName: String,
+        enabled: Boolean = true,
+        passthrough: Boolean? = null,
+        copyFromLayerId: String? = null,
+        overwriteExisting: Boolean = false,
+    ): ApplyResult {
+        val pkg = packageName.trim()
+        val cleanName = appName.trim().ifEmpty { pkg }
+        val existing = remote.appLayers.firstOrNull { it.packageName == pkg }
+        val validIds = remote.bindings.map { it.id }.toSet()
+        val sourceLayer = copyFromLayerId
+            ?.takeIf { it.isNotBlank() }
+            ?.let { sid -> remote.appLayers.firstOrNull { it.id == sid } }
+            ?.takeIf { existing == null || it.id != existing.id }
+        val clonedOverrides = if (sourceLayer != null) {
+            copyOverrides(sourceLayer, validBindingIds = if (validIds.isEmpty()) null else validIds)
+        } else {
+            emptyMap()
+        }
+
+        if (existing != null) {
+            if (!overwriteExisting || sourceLayer == null) {
+                val updated = existing.copy(
+                    appName = cleanName.ifEmpty { existing.appName },
+                    enabled = enabled,
+                    passthrough = passthrough ?: existing.passthrough,
+                )
+                val nextLayers = remote.appLayers.map { if (it.id == existing.id) updated else it }
+                return ApplyResult(
+                    remote = remote.copy(appLayers = nextLayers),
+                    targetLayer = updated,
+                    copiedCount = 0,
+                    existedBefore = true,
+                    sourceLayerName = null,
+                )
+            }
+            val updated = existing.copy(
+                appName = cleanName.ifEmpty { existing.appName },
+                enabled = enabled,
+                passthrough = passthrough ?: sourceLayer.passthrough,
+                overrides = clonedOverrides,
+            )
+            val nextLayers = remote.appLayers.map { if (it.id == existing.id) updated else it }
+            return ApplyResult(
+                remote = remote.copy(appLayers = nextLayers),
+                targetLayer = updated,
+                copiedCount = clonedOverrides.size,
+                existedBefore = true,
+                sourceLayerName = sourceLayer.appName,
+            )
+        }
+
+        val created = AndroidAppLayer(
+            packageName = pkg,
+            appName = cleanName,
+            enabled = enabled,
+            passthrough = passthrough ?: sourceLayer?.passthrough ?: false,
+            overrides = clonedOverrides,
+        )
+        return ApplyResult(
+            remote = remote.copy(appLayers = remote.appLayers + created),
+            targetLayer = created,
+            copiedCount = clonedOverrides.size,
+            existedBefore = false,
+            sourceLayerName = sourceLayer?.appName,
+        )
+    }
+}
 
 data class AndroidRemoteProfile(
     val id: String = UUID.randomUUID().toString(),
@@ -939,6 +1052,7 @@ object AndroidKeyCatalog {
                         .put("packageName", layer.packageName)
                         .put("appName", layer.appName)
                         .put("enabled", layer.enabled)
+                        .put("passthrough", layer.passthrough)
                         .put("overrides", ovObj),
                 )
             }
@@ -1014,6 +1128,7 @@ object AndroidKeyCatalog {
                         packageName = lo.optString("packageName", ""),
                         appName = lo.optString("appName", ""),
                         enabled = lo.optBoolean("enabled", true),
+                        passthrough = lo.optBoolean("passthrough", false),
                         overrides = ovMap,
                     )
                 }

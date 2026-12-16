@@ -693,6 +693,20 @@ end try"#
             .start_with_device(gain_db, switch_default_input, output_device)
     }
 
+    fn audio_start_usb_mic(
+        &self,
+        vendor: u16,
+        product: u16,
+        switch_default_input: bool,
+    ) -> Result<(), String> {
+        self.audio
+            .start_usb_mic(vendor, product, switch_default_input)
+    }
+
+    fn has_usb_audio_mic(&self, vendor: u16, product: u16) -> bool {
+        self.audio.has_usb_audio_mic(vendor, product)
+    }
+
     fn audio_feed_pcm16k(&self, pcm_le16: &[u8]) -> Result<(), String> {
         self.audio.feed_pcm16k(pcm_le16)
     }

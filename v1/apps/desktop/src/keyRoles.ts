@@ -71,6 +71,7 @@ const STANDARD_HID_ROLES: Record<string, string> = {
   "hid:12:68": "left",
   "hid:12:69": "right",
   "hid:12:548": "back", // AC Back
+  "hid:12:207": "voice", // Voice Command (e.g. 1915:1025 standard USB-mic remotes)
   "hid:7:41": "back", // Escape
   "hid:7:42": "back", // Backspace
   ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`hid:7:${30 + i}`, String(i + 1)])),

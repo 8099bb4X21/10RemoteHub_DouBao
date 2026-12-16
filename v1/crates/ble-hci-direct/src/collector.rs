@@ -3051,7 +3051,7 @@ fn build_ble_session(
                 return Some((ActiveBleSession::HidMsbc(Box::new(s)), gatt.hid_msbc_voice_ready));
             }
         }
-        Some(VoiceProtocolId::Usb04160602) | None => {}
+        Some(VoiceProtocolId::Usb04160602 | VoiceProtocolId::UsbAudioMic) | None => {}
     }
     GenericBleSession::new(&gatt.report_map)
         .ok()

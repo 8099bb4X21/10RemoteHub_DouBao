@@ -3,9 +3,11 @@ import {
   buildPalette,
   canHoldSingleAction,
   canRepeatSingleAction,
+  cloneAppLayerOverrides,
   importWarnings,
   platformUnsupported,
   pruneMouseShadowedOverrides,
+  holdVoiceKeyUnsupported,
   toggleLosesVoiceStart,
 } from "../presentation";
 import type { ButtonData, CommonActionEntry, ProfileData, RemoteLibraryData } from "../types";
@@ -149,5 +151,80 @@ describe("toggleLosesVoiceStart", () => {
     expect(toggleLosesVoiceStart({ voice_protocol: "atv_voice", voice: voice("toggle", "computer") })).toBe(false);
     expect(toggleLosesVoiceStart({ voice_protocol: "hid_msbc", voice: voice("toggle") })).toBe(false);
     expect(toggleLosesVoiceStart({ voice_protocol: null, voice: voice("toggle") })).toBe(false);
+  });
+});
+
+describe("holdVoiceKeyUnsupported", () => {
+  it("locks out Hold-to-Talk for verified pulse-only 1915:1025 hardware", () => {
+    expect(
+      holdVoiceKeyUnsupported({
+        voice_protocol: "usb_audio_mic",
+        connections: [{ transport: "USB", vendor: 0x1915, product: 0x1025 }],
+      })
+    ).toBe(true);
+    expect(
+      holdVoiceKeyUnsupported({
+        voice_protocol: "usb_audio_mic",
+        connections: [{ transport: "USB", vendor: 0x1234, product: 0x5678 }],
+      })
+    ).toBe(false);
+    expect(
+      holdVoiceKeyUnsupported({
+        voice_protocol: "usb-0416-0602",
+        connections: [{ transport: "USB", vendor: 0x0416, product: 0x0602 }],
+      })
+    ).toBe(false);
+  });
+});
+
+describe("cloneAppLayerOverrides", () => {
+  it("deep-clones valid configurable button overrides and skips fixed/deleted/empty entries", () => {
+    const p: ProfileData = {
+      id: "p",
+      name: "默认",
+      vendor: 0,
+      product: 0,
+      version: 1,
+      buttons: [
+        button("up"),
+        button("voice", { role: "voice" }),
+        button("tv-power"),
+      ],
+      app_layers: [
+        {
+          id: "layer-douyin",
+          app_id: "com.ss.douyin",
+          name: "抖音",
+          enabled: true,
+          overrides: {
+            up: {
+              single: { kind: "shortcut", target: "down", keys: ["down"] },
+              long: {
+                kind: "macro",
+                target: "",
+                steps: [{ action: { kind: "common", target: "copy" }, delay_ms: 50 }],
+              },
+            },
+            voice: { single: { kind: "common", target: "paste" } },
+            "tv-power": { single: { kind: "common", target: "copy" } },
+            deleted_btn: { single: { kind: "common", target: "copy" } },
+            empty_btn: {},
+          },
+        },
+      ],
+    };
+
+    const cloned = cloneAppLayerOverrides(p, "layer-douyin");
+    expect(Object.keys(cloned)).toEqual(["up"]);
+    expect(cloned.up.single?.target).toBe("down");
+    expect(cloned.up.long?.steps?.[0].delay_ms).toBe(50);
+
+    // Mutating cloned nested structure must never mutate the source layer
+    cloned.up.long!.steps![0].delay_ms = 999;
+    expect(p.app_layers[0].overrides.up.long?.steps?.[0].delay_ms).toBe(50);
+
+    // Missing or empty source id yields empty overrides
+    expect(cloneAppLayerOverrides(p, undefined)).toEqual({});
+    expect(cloneAppLayerOverrides(p, "no-such-layer")).toEqual({});
   });
 });

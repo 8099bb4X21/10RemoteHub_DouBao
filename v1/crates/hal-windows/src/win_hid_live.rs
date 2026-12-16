@@ -647,9 +647,17 @@ mod native {
                 let Some(path) = device_name_for_handle(item.hDevice) else {
                     continue;
                 };
+                // Never count our own WinUHid virtual HID keyboard (enumerated under VHF) as a
+                // real physical fallback keyboard.
+                if path.to_ascii_uppercase().contains("HID_DEVICE_SYSTEM_VHF") {
+                    continue;
+                }
                 match parse_raw_device_vid_pid(&path) {
                     // Built-in laptop PS/2, ACPI, I2C, or non-USB system keyboard
                     None => return true,
+                    // Never count our own WinUHid virtual keyboard as a real fallback keyboard
+                    Some((v, p, _))
+                        if (v, p) == (crate::winuhid::WINUHID_VIRTUAL_VID, crate::winuhid::WINUHID_VIRTUAL_PID) => {}
                     Some((v, p, _)) if (v, p) != (exclude_vid, exclude_pid) => return true,
                     _ => {}
                 }
@@ -665,7 +673,13 @@ mod native {
             if vid == 0 && pid == 0 {
                 continue;
             }
+            if (vid, pid) == (crate::winuhid::WINUHID_VIRTUAL_VID, crate::winuhid::WINUHID_VIRTUAL_PID) {
+                continue;
+            }
             let is_0416 = is_usb_0416_receiver(vid, pid);
+            let has_usb_mic = !is_0416
+                && transport == "USB"
+                && crate::win_audio::has_usb_audio_mic_for_vid_pid(vid, pid);
             let prefix = if transport == "蓝牙" { "bt" } else { "usb" };
             dedup.entry((transport, vid, pid)).or_insert_with(|| DetectedDevice {
                 id: format!("{prefix}:{vid:04x}:{pid:04x}"),
@@ -684,7 +698,13 @@ mod native {
                 vendor: vid,
                 product: pid,
                 vendor_id_source: info.vendor_id_source,
-                voice_protocol: is_0416.then(|| "usb-0416-0602".to_string()),
+                voice_protocol: if is_0416 {
+                    Some("usb-0416-0602".to_string())
+                } else if has_usb_mic {
+                    Some("usb_audio_mic".to_string())
+                } else {
+                    None
+                },
                 exclusive_ready: is_0416,
                 needs_takeover: is_0416,
                 instance_id: None,
@@ -1175,15 +1195,14 @@ mod native {
                     if let Some(st) = opt.as_mut() {
                         hook_handle = st.hook;
                         let learning = st.learn_filter.lock().is_ok_and(|g| g.active);
-                        let learning_google = st.learn_filter.lock().is_ok_and(|g| {
+                        let learning_scoped = st.learn_filter.lock().is_ok_and(|g| {
                             g.active
-                                && (g.target_pair == Some((0x18D1, 0x9450))
-                                    || (g.target_pair.is_none()
-                                        && st.accepted_connections.lock().is_ok_and(|conns| {
-                                            conns.iter().any(|c| (c.vendor, c.product) == (0x18D1, 0x9450))
-                                        })))
+                                && (g.target_pair.is_some()
+                                    || st.accepted_connections.lock().is_ok_and(|conns| {
+                                        conns.iter().any(|c| (c.vendor, c.product) == (0x18D1, 0x9450))
+                                    }))
                         });
-                        if !learning || learning_google {
+                        if !learning || learning_scoped {
                             let classified = st
                                 .suppression
                                 .lock()

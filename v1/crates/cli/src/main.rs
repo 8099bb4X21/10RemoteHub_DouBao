@@ -790,6 +790,7 @@ fn run(cli: Cli) -> Result<Value, CliErr> {
                             app_id: norm_app.clone(),
                             name: display,
                             enabled: true,
+                            passthrough: false,
                             overrides: Default::default(),
                         });
                         profile.app_layers.len() - 1

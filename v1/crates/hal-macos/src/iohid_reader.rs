@@ -483,6 +483,9 @@ mod native {
                     continue;
                 }
                 let is_0416 = is_usb_0416_receiver(vid, pid);
+                let has_usb_mic = !is_0416
+                    && transport == "USB"
+                    && crate::audio_bridge::has_usb_audio_mic_for_vid_pid(vid, pid);
                 let page = device_u32_prop(dev, keys.primary_page).unwrap_or(0);
                 let usage = device_u32_prop(dev, keys.primary_usage).unwrap_or(0);
                 // Keep Keyboard (1/6), Keypad (1/7), Consumer (12/*), or known 0416:0602 / 0416:0601 receiver
@@ -515,7 +518,13 @@ mod native {
                     vendor: vid,
                     product: pid,
                     vendor_id_source,
-                    voice_protocol: is_0416.then(|| "usb-0416-0602".to_string()),
+                    voice_protocol: if is_0416 {
+                        Some("usb-0416-0602".to_string())
+                    } else if has_usb_mic {
+                        Some("usb_audio_mic".to_string())
+                    } else {
+                        None
+                    },
                     exclusive_ready: is_0416,
                     needs_takeover: false,
                     instance_id: None,

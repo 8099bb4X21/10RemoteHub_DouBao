@@ -429,8 +429,9 @@ internal object PhoneRemoteWebPage {
         <div id="bindingList" style="margin-top:10px;"></div>
 
         <h3>应用专属层（不同 App 自动切换不同按键）</h3>
-        <div class="row">
+        <div class="row" style="flex-wrap:wrap; gap:8px;">
           <select id="newLayerAppSelect"></select>
+          <select id="newLayerCopyFromSelect" class="hidden" title="可选择复制某个已有应用层的全部定制按键"></select>
           <button class="ghost" onclick="addAppLayer()">＋ 添加应用层</button>
         </div>
         <div id="layerList" style="margin-top:6px;"></div>
@@ -856,17 +857,40 @@ function renderRemotes() {
     bList.innerHTML = header + unpinned.map(b => renderBindingListRow(b)).join('');
   }
 
-  // Layers list
+  // Layers list & copy-source dropdown
   const lList = document.getElementById('layerList');
+  const copySel = document.getElementById('newLayerCopyFromSelect');
   const layers = cur.appLayers || [];
+  if (copySel) {
+    if (layers.length === 0) {
+      copySel.classList.add('hidden');
+      copySel.innerHTML = '<option value="">初始设置：空白（继承全局）</option>';
+    } else {
+      const prevVal = copySel.value;
+      copySel.classList.remove('hidden');
+      copySel.innerHTML = '<option value="">初始设置：空白（继承全局）</option>' +
+        layers.map(l => {
+          const cnt = Object.keys(l.overrides || {}).length;
+          return '<option value="' + esc(l.id) + '">复制「' + esc(l.appName || l.packageName) + '」(' + cnt + ' 键)</option>';
+        }).join('');
+      if (prevVal && layers.some(l => l.id === prevVal)) copySel.value = prevVal;
+    }
+  }
   if (layers.length === 0) {
-    lList.innerHTML = '<div class="hint" style="margin-top:6px;">暂无应用专属层（添加后可在打开指定电视 App 时自动切换按键方案）。</div>';
+    lList.innerHTML = '<div class="hint" style="margin-top:6px;">暂无应用专属层（添加后可在打开指定电视/手机 App 时自动切换按键方案，或设为暂停改键让原键直通）。</div>';
   } else {
-    lList.innerHTML = layers.map(l =>
-      '<div class="item"><div><div class="item-title">' + esc(l.appName || l.packageName) + '</div>' +
-      '<div class="item-sub">' + esc(l.packageName) + ' · ' + Object.keys(l.overrides || {}).length + ' 个定制键</div></div>' +
-      '<button class="danger" onclick="deleteLayer(\'' + esc(l.id) + '\')">删除</button></div>'
-    ).join('');
+    lList.innerHTML = layers.map(l => {
+      const pt = !!l.passthrough;
+      const statusText = pt ? '已设暂停改键（原键直通）' : (Object.keys(l.overrides || {}).length + ' 个定制键');
+      return '<div class="item"><div><div class="item-title">' + esc(l.appName || l.packageName) +
+        (pt ? ' <span class="badge">暂停改键</span>' : '') + '</div>' +
+        '<div class="item-sub">' + esc(l.packageName) + ' · ' + statusText + '</div></div>' +
+        '<div class="row" style="gap:6px;flex-wrap:nowrap;">' +
+        '<button class="ghost" data-layer-id="' + esc(l.id) + '" onclick="toggleLayerPassthrough(this.dataset.layerId)">' + (pt ? '恢复改键' : '暂停改键') + '</button>' +
+        '<button class="ghost" data-layer-id="' + esc(l.id) + '" onclick="prepareCopyAppLayer(this.dataset.layerId)">复制</button>' +
+        '<button class="danger" data-layer-id="' + esc(l.id) + '" onclick="deleteLayer(this.dataset.layerId)">删除</button>' +
+        '</div></div>';
+    }).join('');
   }
 }
 
@@ -1537,7 +1561,7 @@ function renderBindingEditorModal() {
     const selSet = new Set((curSpec.param || '').split('+').map(s => s.trim().toLowerCase()).filter(Boolean));
     const prettyCombo = formatWebKeyComboLabel(curSpec.param || '');
     paramCard.innerHTML = '<div class="field-label" style="color:var(--blue);display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">' +
-      '<span>键盘快捷键（系统级快捷键需开启 Root 增强模式）</span>' +
+      '<span>键盘快捷键（系统级快捷键支持 Shizuku 免 Root 授权或 Root 增强模式）</span>' +
       '<span style="display:flex;gap:6px;align-items:center;">' +
       (selSet.size ? '<button type="button" class="act-pill" onclick="setWebKeyComboParam(\'\');renderBindingEditorModal();">清空</button>' : '') +
       '<button type="button" class="act-pill' + (webKb104Open ? ' selected' : '') + '" onclick="webKb104Open=!webKb104Open;renderBindingEditorModal();">' + (webKb104Open ? '收起 104 键全键盘' : '展开 104 键全键盘自选') + '</button>' +
@@ -1639,18 +1663,75 @@ async function deleteCurrentBinding() {
   } catch (e) { showMsg(e.message, true); }
 }
 
-async function addAppLayer() {
+async function toggleLayerPassthrough(layerId) {
   const cur = currentRemote();
-  const sel = document.getElementById('newLayerAppSelect');
-  if (!cur || !sel.value) return;
-  const appName = (sel.selectedOptions && sel.selectedOptions[0] && sel.selectedOptions[0].textContent.split(' (')[0]) || sel.value;
+  if (!cur) return;
+  const layer = (cur.appLayers || []).find(l => l.id === layerId);
+  if (!layer) return;
+  const nextPt = !layer.passthrough;
   try {
     await apiFetch('/api/layers/save', {
       method: 'POST', headers: {'Content-Type':'application/json'},
-      body: JSON.stringify({ remoteId: cur.id, packageName: sel.value, appName, enabled: true })
+      body: JSON.stringify({
+        remoteId: cur.id,
+        packageName: layer.packageName,
+        appName: layer.appName || layer.packageName,
+        enabled: layer.enabled !== false,
+        passthrough: nextPt
+      })
     });
     await connectAll();
-    showMsg('已添加应用专属层「' + appName + '」。', false);
+    showMsg(nextPt
+      ? ('已设为在「' + (layer.appName || layer.packageName) + '」暂停改键（原键直通）。')
+      : ('已恢复在「' + (layer.appName || layer.packageName) + '」启用自定义改键。'), false);
+  } catch (e) { showMsg(e.message, true); }
+}
+
+function prepareCopyAppLayer(layerId) {
+  const cur = currentRemote();
+  const copySel = document.getElementById('newLayerCopyFromSelect');
+  const appSel = document.getElementById('newLayerAppSelect');
+  if (!cur || !copySel) return;
+  const src = (cur.appLayers || []).find(l => l.id === layerId);
+  if (!src) return;
+  copySel.classList.remove('hidden');
+  copySel.value = layerId;
+  if (appSel) {
+    appSel.focus();
+  }
+  showMsg('已选定复制源「' + (src.appName || src.packageName) + '」，请在上方选择目标应用后点「＋ 添加应用层」。', false);
+}
+
+async function addAppLayer() {
+  const cur = currentRemote();
+  const sel = document.getElementById('newLayerAppSelect');
+  const copySel = document.getElementById('newLayerCopyFromSelect');
+  if (!cur || !sel.value) return;
+  const pkg = sel.value;
+  const appName = (sel.selectedOptions && sel.selectedOptions[0] && sel.selectedOptions[0].textContent.split(' (')[0]) || pkg;
+  const copyFromLayerId = (copySel && copySel.value) ? copySel.value : '';
+  let overwrite = false;
+  if (copyFromLayerId) {
+    const existing = (cur.appLayers || []).find(l => l.packageName === pkg);
+    if (existing && existing.id === copyFromLayerId) {
+      showMsg('目标应用和复制源是同一个应用，请换一个目标应用。', true);
+      return;
+    }
+    if (existing) {
+      if (!window.confirm('「' + appName + '」已有应用层，确定用选定应用层的按键设置覆盖它吗？')) {
+        return;
+      }
+      overwrite = true;
+    }
+  }
+  try {
+    await apiFetch('/api/layers/save', {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ remoteId: cur.id, packageName: pkg, appName, enabled: true, copyFromLayerId, overwrite })
+    });
+    if (copySel) copySel.value = '';
+    await connectAll();
+    showMsg(copyFromLayerId ? ('已将按键设置复制到应用层「' + appName + '」。') : ('已添加应用专属层「' + appName + '」。'), false);
   } catch (e) { showMsg(e.message, true); }
 }
 

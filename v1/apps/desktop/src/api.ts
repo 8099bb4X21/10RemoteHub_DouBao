@@ -381,6 +381,28 @@ export async function exportLogs(): Promise<string> {
   return tauriInvoke<string>("export_logs");
 }
 
+export interface SignalRecordingProgress {
+  elapsed_ms: number;
+  lines: number;
+}
+
+/** 「录一段给开发者」: start recording what the remotes send. */
+export async function startSignalRecording(): Promise<void> {
+  if (!isTauriRuntime()) throw new Error(tr("预览模式不支持录制按键", "Key recording is unavailable in browser preview"));
+  await tauriInvoke<void>("start_signal_recording");
+}
+
+export async function signalRecordingProgress(): Promise<SignalRecordingProgress | null> {
+  if (!isTauriRuntime()) return null;
+  return tauriInvoke<SignalRecordingProgress | null>("signal_recording_progress");
+}
+
+/** Stop recording; with `save` resolves with the saved file's path, otherwise discards it. */
+export async function finishSignalRecording(save: boolean): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  return tauriInvoke<string | null>("finish_signal_recording", { save });
+}
+
 export async function openLogsDir(): Promise<void> {
   if (isTauriRuntime()) await tauriInvoke<void>("open_logs_dir");
 }
@@ -509,6 +531,38 @@ export async function installKeyTopUp(): Promise<string> {
 
 export async function uninstallKeyTopUp(): Promise<string> {
   return await tauriInvoke<string>("uninstall_key_topup");
+}
+
+/** Optional Windows driver-level virtual USB keyboard (WinUHid, MIT): bypasses LLKHF_INJECTED filtering
+ *  so Windows speech apps such as Doubao (Right Alt) and elevated windows respond like a real keyboard. */
+export interface VirtualKeyboardStatus {
+  supported: boolean;
+  package_present: boolean;
+  driver_installed: boolean;
+  service_running: boolean;
+  ready: boolean;
+}
+
+export async function virtualKeyboardStatus(): Promise<VirtualKeyboardStatus> {
+  try {
+    return await tauriInvoke<VirtualKeyboardStatus>("virtual_keyboard_status");
+  } catch {
+    return {
+      supported: false,
+      package_present: false,
+      driver_installed: false,
+      service_running: false,
+      ready: false,
+    };
+  }
+}
+
+export async function installVirtualKeyboard(): Promise<string> {
+  return await tauriInvoke<string>("install_virtual_keyboard");
+}
+
+export async function uninstallVirtualKeyboard(): Promise<string> {
+  return await tauriInvoke<string>("uninstall_virtual_keyboard");
 }
 
 export async function openProfilesSettings(): Promise<void> {

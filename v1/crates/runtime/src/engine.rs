@@ -9,11 +9,11 @@ use remotehub_core::gestures::{
 };
 use remotehub_core::model::{
     Action, AppLayer, Button, HoldMode, MacroStep, MicSource, MouseAction, MouseMoveSpec, Profile,
-    RawKeyPacket, Remote, RemoteLibrary, effective_button,
+    RECEIVER_0416_VOICE_TRIGGER, RawKeyPacket, RecordMode, Remote, RemoteLibrary, effective_button,
 };
 use remotehub_core::nine_key::PinyinDictionary;
 use remotehub_core::protocols::{
-    RECEIVER_0416_0601, VoiceProtocolId, is_usb_0416_receiver,
+    RECEIVER_0416_0601, RECEIVER_0416_0602, VoiceProtocolId, is_usb_0416_receiver,
 };
 
 fn is_usb_0416_source_id(sid: &str) -> bool {
@@ -83,6 +83,16 @@ const HELD_KEY_REPEAT_DELAY_MS: u64 = 500;
 const HELD_KEY_REPEAT_INTERVAL_MS: u64 = 40;
 /// How long a receiver-opened USB voice stream waits for the voice key's HID press.
 const UNCLAIMED_USB_STREAM_MS: u64 = 1_500;
+/// A receiver voice key press this soon after the receiver reported a release is a bounce or a
+/// repeat of the same press (`XFDA400_B`), not a new press.
+const RECEIVER_VOICE_KEY_BOUNCE_MS: u64 = 600;
+/// The HID code of a press the receiver already reported arrives within this time.
+const RECEIVER_VOICE_KEY_PAIR_MS: u64 = 1_000;
+/// Held this long with no remote audio, a 「按住说话」 press shows the 「按一下」 hint.
+const RECEIVER_HOLD_HINT_MIN_MS: u64 = 800;
+/// 「录一段给开发者」 stops taking lines after this long or this many lines.
+const SIGNAL_RECORDING_MAX_MS: u64 = 120_000;
+const SIGNAL_RECORDING_MAX_LINES: usize = 4_000;
 
 /// Immediate micro-step (px) on each direction key press in Mouse Move Mode.
 const MOUSE_MOVE_TAP_PX: i32 = 8;
@@ -331,27 +341,131 @@ pub fn can_repeat_single_action(action: &Action) -> bool {
 
 const GOOGLE_REMOTE_PAIR: (u16, u16) = (0x18D1, 0x9450);
 
-/// The original 18D1:9450 report map: suppress these before the first learning press,
-/// then hand the still-visible raw HID events to the add flow.
-const GOOGLE_REMOTE_SYSTEM_HID_TRIGGERS: [&str; 17] = [
-    "hid:12:65",
-    "hid:12:66",
-    "hid:12:67",
-    "hid:12:68",
-    "hid:12:69",
+/// Common system-level HID usages (Consumer media/dictation/search/home/back/lock + navigation/
+/// editing keyboard keys) suppressed strictly on the targeted remote `(VID, PID)` during learn
+/// mode so pressing keys to enroll a remote never changes volume, plays media, opens Spotlight /
+/// macOS Dictation (`hid:12:207`), or locks the screen — while leaving the PC keyboard untouched.
+const LEARN_MODE_SYSTEM_HID_TRIGGERS: [&str; 38] = [
+    // Consumer Control (Page 12)
+    "hid:12:65",  // Menu Pick
+    "hid:12:66",  // Menu Up
+    "hid:12:67",  // Menu Down
+    "hid:12:68",  // Menu Left
+    "hid:12:69",  // Menu Right
     "hid:12:119",
     "hid:12:120",
     "hid:12:121",
     "hid:12:137",
-    "hid:12:205",
-    "hid:12:226",
-    "hid:12:233",
-    "hid:12:234",
-    "hid:12:414",
-    "hid:12:545",
-    "hid:12:547",
-    "hid:12:548",
+    "hid:12:181", // Next Track
+    "hid:12:182", // Previous Track
+    "hid:12:183", // Stop
+    "hid:12:205", // Play / Pause
+    "hid:12:207", // Voice Command (macOS Dictation prompt!)
+    "hid:12:226", // Mute
+    "hid:12:233", // Volume Up
+    "hid:12:234", // Volume Down
+    "hid:12:414", // AL Terminal Lock / Screensaver
+    "hid:12:545", // AC Search
+    "hid:12:547", // AC Home
+    "hid:12:548", // AC Back
+    "hid:12:549", // AC Forward
+    "hid:12:550", // AC Stop
+    "hid:12:551", // AC Refresh
+    // Keyboard (Page 7) — navigation / confirm / delete that disturb modal enrollment UI
+    "hid:7:40",  // Enter
+    "hid:7:41",  // Esc
+    "hid:7:42",  // Backspace
+    "hid:7:43",  // Tab
+    "hid:7:44",  // Space
+    "hid:7:74",  // Home
+    "hid:7:75",  // Page Up
+    "hid:7:76",  // Delete Forward
+    "hid:7:77",  // End
+    "hid:7:78",  // Page Down
+    "hid:7:79",  // Right
+    "hid:7:80",  // Left
+    "hid:7:81",  // Down
+    "hid:7:82",  // Up
 ];
+
+/// 「录一段给开发者」: every hardware event in a short window and what the engine made of it.
+#[derive(Debug, Default)]
+struct SignalRecording {
+    started_ms: u64,
+    lines: Vec<String>,
+    /// Audio frames since the last line, written as one summary line.
+    pcm_frames: u32,
+    pcm_bytes: usize,
+}
+
+impl SignalRecording {
+    fn push(&mut self, now_ms: u64, text: &str) {
+        if self.pcm_frames > 0 {
+            let line = format!("{:>7} ms  audio frames={} bytes={}", now_ms.saturating_sub(self.started_ms), self.pcm_frames, self.pcm_bytes);
+            self.pcm_frames = 0;
+            self.pcm_bytes = 0;
+            self.lines.push(line);
+        }
+        if self.lines.len() < SIGNAL_RECORDING_MAX_LINES {
+            self.lines.push(format!("{:>7} ms  {text}", now_ms.saturating_sub(self.started_ms)));
+        }
+    }
+
+    fn open(&self, now_ms: u64) -> bool {
+        now_ms.saturating_sub(self.started_ms) <= SIGNAL_RECORDING_MAX_MS && self.lines.len() < SIGNAL_RECORDING_MAX_LINES
+    }
+}
+
+/// One line for an incoming hardware event (`None` for audio, which is only counted).
+fn describe_source_event(source_id: Option<&str>, event: &SourceEvent) -> Option<String> {
+    let src = source_id.unwrap_or("os");
+    let ud = |down: bool| if down { "down" } else { "up" };
+    let text = match event {
+        SourceEvent::Key { trigger, down, raw_packet } => {
+            let mut t = format!("{src} key {trigger} {}", ud(*down));
+            if let Some(p) = raw_packet {
+                let hex = if *down { &p.press_hex } else { &p.release_hex };
+                t.push_str(&format!(" via={} {:04x}:{:04x}", p.transport, p.vendor, p.product));
+                if let Some(i) = p.interface {
+                    t.push_str(&format!(" if={i}"));
+                }
+                if !hex.is_empty() {
+                    t.push_str(&format!(" hex={hex}"));
+                }
+            }
+            t
+        }
+        SourceEvent::ReceiverVoiceKey { down } => format!("{src} receiver voice key {}", ud(*down)),
+        SourceEvent::VoiceStart => format!("{src} voice stream start"),
+        SourceEvent::VoicePcm16k(_) => return None,
+        SourceEvent::VoiceDropped(n) => format!("{src} voice dropped {n}"),
+        SourceEvent::VoiceEnd => format!("{src} voice stream end"),
+        SourceEvent::StatusChanged(st) => {
+            format!("{src} status {} keys={:?} voice={:?}", st.source_id, st.keys, st.voice)
+        }
+        SourceEvent::Battery(p) => format!("{src} battery {p}%"),
+        SourceEvent::CollectorDiagnostic { stage, interface, errno } => {
+            format!("{src} collector {stage:?} interface={interface:?} errno={errno:?}")
+        }
+        SourceEvent::CancelKeys(t) => format!("{src} cancel keys {t:?}"),
+        SourceEvent::Disconnected => format!("{src} disconnected"),
+    };
+    Some(text)
+}
+
+/// See `RuntimeEngine::receiver_voice_key`.
+#[derive(Debug, Default)]
+struct ReceiverVoiceKeyMerge {
+    down: bool,
+    pressed_at_ms: u64,
+    /// The press came from the receiver's own report, not the HID code.
+    pressed_by_receiver: bool,
+    /// The receiver's report is being handled as the voice key (already merged).
+    forwarding: bool,
+    /// Last release the receiver itself reported, for `RECEIVER_VOICE_KEY_BOUNCE_MS`.
+    receiver_up_at_ms: Option<u64>,
+    hold_hint_shown: bool,
+}
 
 pub struct RuntimeEngine {
     pub config_dir: PathBuf,
@@ -387,6 +501,10 @@ pub struct RuntimeEngine {
     /// A USB `0416:0602` stream the receiver opened on its own before the voice key's HID press
     /// reached us: `(deadline_ms, source)`. Claimed by that press within the window, closed after.
     unclaimed_usb_stream: Option<(u64, Option<String>)>,
+    /// The `0416:0602` voice key as one press: the receiver's own report and `hid:7:62`, whichever
+    /// comes first, and the release likewise.
+    receiver_voice_key: ReceiverVoiceKeyMerge,
+    signal_recording: Option<SignalRecording>,
     disk_fingerprint: Option<String>,
     chat_focus_disk_fingerprint: Option<String>,
     voice_frames_sent: u32,
@@ -502,6 +620,8 @@ impl RuntimeEngine {
             pending_collector_voice_stop: false,
             active_voice_trigger: None,
             unclaimed_usb_stream: None,
+            receiver_voice_key: ReceiverVoiceKeyMerge::default(),
+            signal_recording: None,
             disk_fingerprint,
             chat_focus_disk_fingerprint,
             voice_frames_sent: 0,
@@ -581,12 +701,23 @@ impl RuntimeEngine {
             self.chat_focus_disk_fingerprint = new_cf_fingerprint;
         }
         self.sync_suppression(platform);
-        let combined = self.recompute_status();
+        let combined = self.recompute_status(platform);
         if self.status != combined {
             self.status = combined.clone();
             notes.push(UiNotification::StatusChanged(combined));
         }
         notes.push(UiNotification::LibraryChanged);
+        notes
+    }
+
+    /// Re-evaluate current source/mic readiness (e.g. on startup or when user clicks Re-detect).
+    pub fn refresh_status(&mut self, platform: &dyn PlatformBackend) -> Vec<UiNotification> {
+        let mut notes = Vec::new();
+        let combined = self.recompute_status(platform);
+        if self.status != combined {
+            self.status = combined.clone();
+            notes.push(UiNotification::StatusChanged(combined));
+        }
         notes
     }
 
@@ -782,8 +913,42 @@ impl RuntimeEngine {
         match remote.voice_protocol {
             Some(VoiceProtocolId::Usb04160602) => Some("usb:0416:0602"),
             Some(VoiceProtocolId::Fiber0d | VoiceProtocolId::AtvVoice | VoiceProtocolId::HidMsbc) => Some("ble:dongle"),
-            None => None,
+            Some(VoiceProtocolId::UsbAudioMic) | None => None,
         }
+    }
+
+    /// Returns `(vendor, product)` when the remote uses a standard USB Audio Class (UAC)
+    /// microphone (either explicitly configured as `UsbAudioMic` or auto-detected via an active
+    /// system USB microphone sharing the remote's VID:PID).
+    fn active_usb_audio_mic_pair(
+        &self,
+        remote: &Remote,
+        platform: &dyn PlatformBackend,
+    ) -> Option<(u16, u16)> {
+        if let Some(vp) = remote.voice_protocol {
+            if vp != VoiceProtocolId::UsbAudioMic {
+                return None;
+            }
+            return remote
+                .connections
+                .iter()
+                .find(|c| {
+                    c.transport == remotehub_core::model::ConnectionTransport::Usb
+                        && !is_usb_0416_receiver(c.vendor, c.product)
+                        && (c.vendor != 0 || c.product != 0)
+                })
+                .map(|c| (c.vendor, c.product));
+        }
+        remote
+            .connections
+            .iter()
+            .find(|c| {
+                c.transport == remotehub_core::model::ConnectionTransport::Usb
+                    && !is_usb_0416_receiver(c.vendor, c.product)
+                    && (c.vendor != 0 || c.product != 0)
+                    && platform.has_usb_audio_mic(c.vendor, c.product)
+            })
+            .map(|c| (c.vendor, c.product))
     }
 
     fn source_matches_voice(&self, source_id: Option<&str>) -> bool {
@@ -856,7 +1021,44 @@ impl RuntimeEngine {
             && platform.is_audio_device_ready(Some(explicit_dev)).is_ok()
     }
 
-    fn recompute_status(&mut self) -> SourceStatus {
+    fn apply_usb_audio_mic_health(
+        &self,
+        status: &mut SourceStatus,
+        platform: &dyn PlatformBackend,
+    ) {
+        let Some(remote) = self.library.active_remote() else {
+            return;
+        };
+        if remote.voice_protocol != Some(VoiceProtocolId::UsbAudioMic) {
+            return;
+        }
+        if !matches!(status.voice, ChannelHealth::NotApplicable) {
+            return;
+        }
+        let mic_found = remote.connections.iter().any(|c| {
+            c.transport == remotehub_core::model::ConnectionTransport::Usb
+                && !is_usb_0416_receiver(c.vendor, c.product)
+                && (c.vendor != 0 || c.product != 0)
+                && platform.has_usb_audio_mic(c.vendor, c.product)
+        });
+        status.voice = if mic_found {
+            ChannelHealth::Ready
+        } else {
+            ChannelHealth::Unavailable {
+                code: HealthCode::WaitingForDevice,
+                hint: "未检测到遥控器自带 USB 麦克风，请检查接收器是否插好后点「重新检测」。"
+                    .to_string(),
+            }
+        };
+    }
+
+    fn recompute_status(&mut self, platform: &dyn PlatformBackend) -> SourceStatus {
+        let mut status = self.recompute_source_pool_status();
+        self.apply_usb_audio_mic_health(&mut status, platform);
+        status
+    }
+
+    fn recompute_source_pool_status(&self) -> SourceStatus {
         let pool: Vec<&SourceStatus> = self
             .source_statuses
             .values()
@@ -1113,7 +1315,8 @@ impl RuntimeEngine {
             } else {
                 "正在语音输入 · 电脑麦克风".to_string()
             };
-            if self.overlays.show_voice_status(label, is_remote) {
+            let show_meter = is_remote && !self.voice.is_usb_mic_session();
+            if self.overlays.show_voice_status(label, is_remote, show_meter) {
                 notes.push(UiNotification::HudChanged(self.hud_snapshot()));
             }
         }
@@ -1131,21 +1334,29 @@ impl RuntimeEngine {
         self.set_learn_mode_for(enabled, None, platform)
     }
 
-    fn google_learn_suppression_active(&self) -> bool {
+    /// Target `(vendor, product)` whose system-level HID actions should be temporarily suppressed
+    /// during key learning (strictly scoped to that remote, never touching Apple built-in / PC keyboards).
+    fn learn_suppression_target(&self) -> Option<(u16, u16)> {
         if !self.learn_mode {
-            return false;
+            return None;
         }
         match self
             .learn_target
             .as_ref()
             .and_then(|target| target.vendor.zip(target.product))
         {
-            Some(pair) => pair == GOOGLE_REMOTE_PAIR,
-            None => self.active_remote_and_profile().is_some_and(|(remote, _)| {
+            Some((v, p))
+                if (v != 0 || p != 0) && v != 0x05AC && !is_usb_0416_receiver(v, p) =>
+            {
+                Some((v, p))
+            }
+            Some(_) => None,
+            None => self.active_remote_and_profile().and_then(|(remote, _)| {
                 remote
                     .connections
                     .iter()
-                    .any(|c| (c.vendor, c.product) == GOOGLE_REMOTE_PAIR)
+                    .find(|c| (c.vendor, c.product) == GOOGLE_REMOTE_PAIR)
+                    .map(|c| (c.vendor, c.product))
             }),
         }
     }
@@ -1162,14 +1373,14 @@ impl RuntimeEngine {
         let had_remote_voice = self.voice.owner()
             == Some(crate::voice_session::VoiceOwner::RemoteMic)
             || self.voice.has_pending_remote_start();
-        let was_google_learn = self.google_learn_suppression_active();
+        let was_learn_sup = self.learn_suppression_target();
         self.learn_mode = enabled;
         self.learn_target = if enabled { target } else { None };
-        let now_google_learn = self.google_learn_suppression_active();
+        let now_learn_sup = self.learn_suppression_target();
         if enabled {
             self.release_all(platform, &mut notes);
         }
-        if was_google_learn != now_google_learn {
+        if was_learn_sup != now_learn_sup {
             self.sync_suppression(platform);
         }
         ((enabled && had_remote_voice).then_some(false), notes)
@@ -1379,7 +1590,7 @@ impl RuntimeEngine {
         self.release_all(platform, &mut notes);
         self.library = lib;
         self.sync_suppression(platform);
-        let combined = self.recompute_status();
+        let combined = self.recompute_status(platform);
         if self.status != combined {
             self.status = combined.clone();
             notes.push(UiNotification::StatusChanged(combined));
@@ -1482,9 +1693,18 @@ impl RuntimeEngine {
         if self.foreground_app == app_id {
             return;
         }
+        let was_passthrough = self.active_layer_is_passthrough();
         self.foreground_app = app_id;
         self.drop_idle_gestures();
-        if self.paused || self.learn_mode {
+        let now_passthrough = self.active_layer_is_passthrough();
+        if was_passthrough != now_passthrough {
+            if now_passthrough {
+                let mut ignored = Vec::new();
+                self.release_all(platform, &mut ignored);
+            }
+            self.sync_suppression(platform);
+        }
+        if self.paused || self.learn_mode || now_passthrough {
             return;
         }
         if let Some((Some(app), spec_opt)) = self.resolve_chat_focus_target(false, true, platform) {
@@ -1531,38 +1751,89 @@ impl RuntimeEngine {
         Some((fg.to_string(), entry.history_spec.clone(), composer))
     }
 
-    pub fn sync_suppression(&mut self, platform: &dyn PlatformBackend) {
-        let mut next_devices = BTreeSet::new();
-        let triggers: Vec<String> = if self.google_learn_suppression_active() {
-            next_devices.insert(GOOGLE_REMOTE_PAIR);
-            GOOGLE_REMOTE_SYSTEM_HID_TRIGGERS
+    /// The voice key's trigger when the active remote uses a `0416:0602` receiver: the marked
+    /// voice button's own code, else the receiver's fixed `hid:7:62`.
+    fn receiver_voice_trigger(&self) -> Option<String> {
+        let (remote, profile) = self.active_remote_and_profile()?;
+        let receiver = remote.voice_protocol == Some(VoiceProtocolId::Usb04160602)
+            || remote
+                .connections
                 .iter()
-                .map(|trigger| trigger.to_string())
-                .collect()
-        } else if let Some((remote, profile)) = self.active_remote_and_profile() {
-            for conn in &remote.connections {
-                next_devices.insert((conn.vendor, conn.product));
-            }
-            profile
-                .buttons
-                .iter()
-                .filter(|b| b.configurable())
-                .flat_map(|b| b.all_triggers().into_iter().map(str::to_string))
-                .collect()
-        } else {
-            Vec::new()
+                .any(|c| (c.vendor, c.product) == RECEIVER_0416_0602);
+        if !receiver {
+            return None;
+        }
+        let learned = profile
+            .buttons
+            .iter()
+            .find(|b| b.role == "voice")
+            .map(|b| b.trigger.trim())
+            .filter(|t| !t.is_empty());
+        Some(learned.unwrap_or(RECEIVER_0416_VOICE_TRIGGER).to_string())
+    }
+
+    /// 「按住说话」 on a receiver that sends sound only once the key is let go (`XFDA400_B`, Issue
+    /// #28): a long press ends without any audio. Say once how to use it instead of failing silently.
+    fn hint_hold_without_audio(&mut self, now_ms: u64, notes: &mut Vec<UiNotification>) {
+        let merge = &self.receiver_voice_key;
+        if merge.hold_hint_shown
+            || now_ms.saturating_sub(merge.pressed_at_ms) < RECEIVER_HOLD_HINT_MIN_MS
+            || self.voice.is_active()
+            || !self.voice.has_pending_remote_start()
+        {
+            return;
+        }
+        let Some(remote) = self.library.active_remote() else {
+            return;
         };
+        if remote.voice.record_mode != RecordMode::Hold || remote.voice.mic_source != MicSource::Remote {
+            return;
+        }
+        self.receiver_voice_key.hold_hint_shown = true;
+        notes.push(UiNotification::Toast {
+            message: "按住语音键期间没有收到遥控器的声音。有一批接收器要松开语音键后才开始传声音，用不了「按住说话」：请到语音设置把录音方式改成「按一下开始，再按结束」再试。"
+                .to_string(),
+            is_error: false,
+        });
+    }
+
+    pub fn sync_suppression(&mut self, platform: &dyn PlatformBackend) {
+        let mut next_map: BTreeMap<(u16, u16), Vec<String>> = BTreeMap::new();
+        if let Some((remote, profile)) = self.active_remote_and_profile() {
+            let active_triggers: Vec<String> = if self.active_layer_is_passthrough() {
+                Vec::new()
+            } else {
+                profile
+                    .buttons
+                    .iter()
+                    .filter(|b| b.configurable())
+                    .flat_map(|b| b.all_triggers().into_iter().map(str::to_string))
+                    .collect()
+            };
+            for conn in &remote.connections {
+                next_map.insert((conn.vendor, conn.product), active_triggers.clone());
+            }
+        }
+        if let Some(pair) = self.learn_suppression_target() {
+            let mut merged: BTreeSet<String> = next_map
+                .remove(&pair)
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+            merged.extend(LEARN_MODE_SYSTEM_HID_TRIGGERS.iter().map(|t| t.to_string()));
+            next_map.insert(pair, merged.into_iter().collect());
+        }
 
         // Clear suppression on any previously suppressed device that is no longer active!
         for &(v, p) in &self.suppressed_devices {
-            if !next_devices.contains(&(v, p)) {
+            if !next_map.contains_key(&(v, p)) {
                 let _ = platform.sync_suppressed_keys(v, p, &[]);
             }
         }
-        for &(v, p) in &next_devices {
-            let _ = platform.sync_suppressed_keys(v, p, &triggers);
+        for (&(v, p), triggers) in &next_map {
+            let _ = platform.sync_suppressed_keys(v, p, triggers);
         }
-        self.suppressed_devices = next_devices;
+        self.suppressed_devices = next_map.keys().copied().collect();
     }
 
     /// Process one hardware/source event and return `(voice_stream_cmd, ui_notifications)`.
@@ -1577,6 +1848,84 @@ impl RuntimeEngine {
 
     /// Source-identified variant preventing cross-talk between simultaneous USB & BLE voice receivers.
     pub fn handle_source_event_from(
+        &mut self,
+        source_id: Option<&str>,
+        event: SourceEvent,
+        now_ms: u64,
+        platform: &dyn PlatformBackend,
+    ) -> (Option<bool>, Vec<UiNotification>) {
+        let Some(rec) = self.signal_recording.as_mut().filter(|r| r.open(now_ms)) else {
+            return self.handle_source_event_inner(source_id, event, now_ms, platform);
+        };
+        match describe_source_event(source_id, &event) {
+            Some(line) => rec.push(now_ms, &line),
+            None => {
+                if let SourceEvent::VoicePcm16k(pcm) = &event {
+                    rec.pcm_frames = rec.pcm_frames.saturating_add(1);
+                    rec.pcm_bytes = rec.pcm_bytes.saturating_add(pcm.len());
+                }
+                return self.handle_source_event_inner(source_id, event, now_ms, platform);
+            }
+        }
+        let (cmd, notes) = self.handle_source_event_inner(source_id, event, now_ms, platform);
+        self.record_outcome(now_ms, cmd, &notes);
+        (cmd, notes)
+    }
+
+    /// 「录一段给开发者」: start a fresh recording of hardware events (replacing any earlier one).
+    pub fn start_signal_recording(&mut self, now_ms: u64) {
+        let mut rec = SignalRecording {
+            started_ms: now_ms,
+            ..SignalRecording::default()
+        };
+        let remote = self.library.active_remote().map_or_else(
+            || "none".to_string(),
+            |r| format!("{} voice_protocol={:?} mic={:?} record_mode={:?}", r.name, r.voice_protocol, r.voice.mic_source, r.voice.record_mode),
+        );
+        rec.push(now_ms, &format!("start; active remote: {remote}"));
+        self.signal_recording = Some(rec);
+    }
+
+    /// `(elapsed_ms, lines)` of the recording in progress.
+    pub fn signal_recording_progress(&self, now_ms: u64) -> Option<(u64, usize)> {
+        self.signal_recording
+            .as_ref()
+            .map(|r| (now_ms.saturating_sub(r.started_ms), r.lines.len()))
+    }
+
+    /// End the recording and hand back its lines (`None` when none was running).
+    pub fn finish_signal_recording(&mut self, now_ms: u64) -> Option<Vec<String>> {
+        let mut rec = self.signal_recording.take()?;
+        rec.lines.truncate(SIGNAL_RECORDING_MAX_LINES - 1);
+        rec.push(now_ms, "stop");
+        Some(rec.lines)
+    }
+
+    /// What the engine did with a recorded event (or tick): stream commands and visible results.
+    fn record_outcome(&mut self, now_ms: u64, cmd: Option<bool>, notes: &[UiNotification]) {
+        let Some(rec) = self.signal_recording.as_mut().filter(|r| r.open(now_ms)) else {
+            return;
+        };
+        let mut parts = Vec::new();
+        if let Some(open) = cmd {
+            parts.push(if open { "-> open voice stream".to_string() } else { "-> close voice stream".to_string() });
+        }
+        for n in notes {
+            match n {
+                UiNotification::VoiceActive { active } => parts.push(format!("-> voice {}", if *active { "on" } else { "off" })),
+                UiNotification::KeyPressed { button_name, down, configured, .. } => {
+                    parts.push(format!("-> button 「{button_name}」 {} configured={configured}", if *down { "down" } else { "up" }));
+                }
+                UiNotification::Toast { message, is_error } => parts.push(format!("-> notice error={is_error}: {message}")),
+                _ => {}
+            }
+        }
+        if !parts.is_empty() {
+            rec.push(now_ms, &format!("   {}", parts.join("; ")));
+        }
+    }
+
+    fn handle_source_event_inner(
         &mut self,
         source_id: Option<&str>,
         event: SourceEvent,
@@ -1633,7 +1982,7 @@ impl RuntimeEngine {
                     self.forget_battery(&st.source_id, &mut notes);
                 }
                 self.source_statuses.insert(st.source_id.clone(), st);
-                let combined = self.recompute_status();
+                let combined = self.recompute_status(platform);
                 if self.status != combined {
                     self.status = combined.clone();
                     notes.push(UiNotification::StatusChanged(combined));
@@ -1747,7 +2096,7 @@ impl RuntimeEngine {
                             prev.exclusive_keys = false;
                         }
                     }
-                    let combined = self.recompute_status();
+                    let combined = self.recompute_status(platform);
                     if self.status != combined {
                         self.status = combined.clone();
                         notes.push(UiNotification::StatusChanged(combined));
@@ -1756,6 +2105,50 @@ impl RuntimeEngine {
                 if !ignore_inactive_source {
                     self.release_all(platform, &mut notes);
                 }
+            }
+            SourceEvent::ReceiverVoiceKey { down } => {
+                if self.learn_mode || !self.source_matches_key(source_id) {
+                    return (None, notes);
+                }
+                let Some(trigger) = self.receiver_voice_trigger() else {
+                    return (None, notes);
+                };
+                let merge = &mut self.receiver_voice_key;
+                if down {
+                    // Repeats while held, and a bounce right after a release, are not new presses.
+                    let bounce = merge
+                        .receiver_up_at_ms
+                        .is_some_and(|t| now_ms.saturating_sub(t) < RECEIVER_VOICE_KEY_BOUNCE_MS);
+                    if merge.down || bounce {
+                        return (None, notes);
+                    }
+                    merge.down = true;
+                    merge.pressed_at_ms = now_ms;
+                    merge.pressed_by_receiver = true;
+                } else {
+                    merge.receiver_up_at_ms = Some(now_ms);
+                    if !merge.down {
+                        return (None, notes);
+                    }
+                    merge.down = false;
+                    if !self.paused {
+                        self.hint_hold_without_audio(now_ms, &mut notes);
+                    }
+                }
+                self.receiver_voice_key.forwarding = true;
+                let (cmd, mut more) = self.handle_source_event_inner(
+                    source_id,
+                    SourceEvent::Key {
+                        trigger,
+                        down,
+                        raw_packet: None,
+                    },
+                    now_ms,
+                    platform,
+                );
+                self.receiver_voice_key.forwarding = false;
+                notes.append(&mut more);
+                return (cmd, notes);
             }
             SourceEvent::VoiceStart => {
                 if !self.source_matches_voice(source_id) {
@@ -1886,6 +2279,32 @@ impl RuntimeEngine {
                 }
                 if !self.source_matches_key(source_id) {
                     return (None, notes);
+                }
+                if !self.receiver_voice_key.forwarding
+                    && self.receiver_voice_trigger().as_deref() == Some(trigger.as_str())
+                {
+                    let merge = &mut self.receiver_voice_key;
+                    if down {
+                        let paired = merge.down
+                            && merge.pressed_by_receiver
+                            && now_ms.saturating_sub(merge.pressed_at_ms) <= RECEIVER_VOICE_KEY_PAIR_MS;
+                        if paired {
+                            // The receiver already reported this press.
+                            return (None, notes);
+                        }
+                        merge.down = true;
+                        merge.pressed_at_ms = now_ms;
+                        merge.pressed_by_receiver = false;
+                    } else {
+                        if !merge.down {
+                            // The receiver already reported this release.
+                            return (None, notes);
+                        }
+                        merge.down = false;
+                        if !self.paused {
+                            self.hint_hold_without_audio(now_ms, &mut notes);
+                        }
+                    }
                 }
                 if self.paused {
                     // While paused, never fire new actions, but allow key-up to cleanly release any residual holds/repeats.
@@ -2101,6 +2520,13 @@ impl RuntimeEngine {
             self.unclaimed_usb_stream = None;
         }
         let voice_cmd = (need_stop_stream || unclaimed_expired).then_some(false);
+        if voice_cmd.is_some() && self.signal_recording.is_some() {
+            let why = if unclaimed_expired { "tick: receiver stream unclaimed" } else { "tick: voice time limit" };
+            if let Some(rec) = self.signal_recording.as_mut().filter(|r| r.open(now_ms)) {
+                rec.push(now_ms, why);
+            }
+            self.record_outcome(now_ms, voice_cmd, &notes);
+        }
 
         (voice_cmd, notes)
     }
@@ -2118,6 +2544,7 @@ impl RuntimeEngine {
     }
 
     fn release_all(&mut self, platform: &dyn PlatformBackend, notes: &mut Vec<UiNotification>) {
+        self.receiver_voice_key.down = false;
         self.active_repeat = None;
         self.held_key_repeat = None;
         self.pending_macro = None;
@@ -2318,6 +2745,12 @@ impl RuntimeEngine {
             .find(|l| l.enabled && exe_app_id_alias_matches(&l.app_id, fg))
     }
 
+    fn active_layer_is_passthrough(&self) -> bool {
+        self.active_remote_and_profile()
+            .and_then(|(remote, profile)| self.active_app_layer(remote, profile))
+            .is_some_and(|l| l.passthrough)
+    }
+
     fn handle_key_trigger(
         &mut self,
         trigger: &str,
@@ -2326,7 +2759,7 @@ impl RuntimeEngine {
         platform: &dyn PlatformBackend,
         notes: &mut Vec<UiNotification>,
     ) -> Option<bool> {
-        let (remote_clone, eff_btn, layer_name) = {
+        let (remote_clone, eff_btn, layer_name, passthrough_layer) = {
             let (remote, profile) = self.active_remote_and_profile()?;
             let raw_btn = profile
                 .buttons
@@ -2353,11 +2786,16 @@ impl RuntimeEngine {
                 return None;
             }
             let layer = self.active_app_layer(remote, profile);
+            let is_passthrough = layer.is_some_and(|l| l.passthrough);
             let lname = layer
                 .filter(|l| l.overrides.contains_key(&raw_btn.id))
                 .map(|l| l.name.clone());
-            (remote.clone(), effective_button(raw_btn, layer), lname)
+            (remote.clone(), effective_button(raw_btn, layer), lname, is_passthrough)
         };
+
+        if passthrough_layer && down {
+            return None;
+        }
 
         let is_voice_btn = matches!(eff_btn.action, Action::Voice)
             || (eff_btn.role == "voice" && eff_btn.action.is_none());
@@ -2437,6 +2875,9 @@ impl RuntimeEngine {
                 return None;
             }
             if cleaned_active_hold {
+                return None;
+            }
+            if passthrough_layer {
                 return None;
             }
         }
@@ -2608,10 +3049,27 @@ impl RuntimeEngine {
 
         // 2. Direct voice button
         if is_voice_btn {
-            let voice_channel_ready = self.voice_hardware_channel_ready(&remote_clone, platform);
-            let expected_src = self.expected_voice_source_id();
             let focus_target =
                 self.resolve_chat_focus_target(true, remote_clone.voice.auto_focus, platform);
+            if remote_clone.voice.mic_source == remotehub_core::model::MicSource::Remote {
+                if let Some((vid, pid)) = self.active_usb_audio_mic_pair(&remote_clone, platform) {
+                    let vevs = self.voice.on_usb_audio_mic_voice_key(
+                        down,
+                        vid,
+                        pid,
+                        &remote_clone.voice,
+                        focus_target
+                            .as_ref()
+                            .map(|(a, s)| (a.as_deref(), s.as_ref())),
+                        now_ms,
+                        platform,
+                    );
+                    self.translate_voice_events(vevs, now_ms, notes);
+                    return None;
+                }
+            }
+            let voice_channel_ready = self.voice_hardware_channel_ready(&remote_clone, platform);
+            let expected_src = self.expected_voice_source_id();
             let (cmd, vevs) = self.voice.on_voice_key(
                 down,
                 &remote_clone.voice,
@@ -3332,7 +3790,8 @@ impl RuntimeEngine {
                         } else {
                             "正在语音输入 · 电脑麦克风".to_string()
                         };
-                        if self.overlays.show_voice_status(label, remote_mic) {
+                        let show_meter = remote_mic && !self.voice.is_usb_mic_session();
+                        if self.overlays.show_voice_status(label, remote_mic, show_meter) {
                             notes.push(UiNotification::HudChanged(self.hud_snapshot()));
                         }
                     }
@@ -3744,6 +4203,7 @@ mod tests {
                 app_id: "exe:workbuddy.exe".into(),
                 name: "WorkBuddy".into(),
                 enabled: true,
+                passthrough: false,
                 overrides: BTreeMap::new(),
             }],
         };
@@ -3875,6 +4335,328 @@ mod tests {
         // Drain tail buffer so trailing syllables finish cleanly.
         let _ = eng.tick(2500, &plat);
         assert!(!eng.voice.is_active());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn passthrough_app_layer_suspends_mapping_and_suppression_until_switched_away() {
+        use std::sync::Mutex;
+
+        struct RecordingPlat {
+            suppressed: Mutex<Vec<Vec<String>>>,
+            taps: Mutex<Vec<Vec<String>>>,
+        }
+        impl PlatformBackend for RecordingPlat {
+            fn platform_name(&self) -> &'static str { "windows" }
+            fn send_keys(&self, _: &[String], _: bool) -> Result<(), String> { Ok(()) }
+            fn tap_keys(&self, keys: &[String]) -> Result<(), String> {
+                self.taps.lock().unwrap().push(keys.to_vec());
+                Ok(())
+            }
+            fn send_media(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn scroll(&self, _: bool) -> Result<(), String> { Ok(()) }
+            fn mouse_button(&self, _: MouseAction, _: bool) -> Result<(), String> { Ok(()) }
+            fn mouse_double_click(&self) -> Result<(), String> { Ok(()) }
+            fn type_text(&self, _: &str, _: bool) -> Result<(), String> { Ok(()) }
+            fn run_common(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn toggle_app(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn open_file(&self, _: &str, _: Option<&str>) -> Result<(), String> { Ok(()) }
+            fn window_op(&self, _: WindowOp) -> Result<(), String> { Ok(()) }
+            fn run_mac_shortcut(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn list_mac_shortcuts(&self) -> Vec<String> { Vec::new() }
+            fn run_ui_element(&self, _: &str, _: UiElementOp, _: &UiElementSpec) -> Result<(), String> { Ok(()) }
+            fn pick_ui_element(&self) -> Result<PickedUiElement, String> { Err("n/a".into()) }
+            fn run_app_menu(&self, _: &str, _: &[String]) -> Result<(), String> { Ok(()) }
+            fn foreground_app_id(&self) -> Option<String> { None }
+            fn focus_chat_input(&self) -> Result<bool, String> { Ok(true) }
+            fn audio_start(&self, _: f32, _: bool) -> Result<(), String> { Ok(()) }
+            fn audio_feed_pcm16k(&self, _: &[u8]) -> Result<(), String> { Ok(()) }
+            fn audio_stop(&self) {}
+            fn is_virtual_mic_ready(&self) -> bool { true }
+            fn autostart_enabled(&self) -> bool { false }
+            fn set_autostart(&self, _: bool) -> Result<(), String> { Ok(()) }
+            fn permissions_status(&self) -> PermissionsSnapshot {
+                PermissionsSnapshot {
+                    accessibility_granted: true,
+                    input_monitoring_granted: true,
+                    virtual_mic_installed: true,
+                    driver_service_installed: true,
+                    platform: "windows".into(),
+                }
+            }
+            fn open_permission_settings(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn list_detected_devices(&self) -> Vec<DetectedDevice> { Vec::new() }
+            fn sync_suppressed_keys(&self, _: u16, _: u16, triggers: &[String]) -> Result<(), String> {
+                self.suppressed.lock().unwrap().push(triggers.to_vec());
+                Ok(())
+            }
+            fn trigger_exclusive_takeover(&self, _: bool) -> Result<String, String> { Ok("ok".into()) }
+        }
+
+        let tmp = std::env::temp_dir().join(format!("rh-pt-layer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let plat = RecordingPlat {
+            suppressed: Mutex::new(Vec::new()),
+            taps: Mutex::new(Vec::new()),
+        };
+        let mut eng = RuntimeEngine::new(tmp.clone(), None);
+        let btn = Button {
+            id: "b-up".into(),
+            name: "上".into(),
+            trigger: "hid:7:82".into(),
+            extra_triggers: Vec::new(),
+            role: String::new(),
+            rect: [0.0; 4],
+            action: Action::Shortcut { keys: vec!["space".into()] },
+            double_action: Action::None,
+            long_action: Action::None,
+            raw_packet: None,
+        };
+        let profile = Profile {
+            id: "p1".into(),
+            name: "默认".into(),
+            vendor: 0x620A,
+            product: 0x0407,
+            image: String::new(),
+            version: 1,
+            buttons: vec![btn],
+            app_layers: vec![AppLayer {
+                id: "l-mydouyin".into(),
+                app_id: "exe:mydouyin.exe".into(),
+                name: "MyDouyin".into(),
+                enabled: true,
+                passthrough: true,
+                overrides: BTreeMap::new(),
+            }],
+        };
+        let remote = Remote {
+            id: "r1".into(),
+            name: "遥控器".into(),
+            connections: vec![Connection {
+                transport: ConnectionTransport::Bluetooth,
+                vendor: 0x620A,
+                product: 0x0407,
+                units: Vec::new(),
+                vendor_id_source: None,
+            }],
+            voice_protocol: None,
+            voice: VoiceConfig::default(),
+            active_profile_id: "p1".into(),
+            profiles: vec![profile],
+        };
+        eng.library.remotes = vec![remote];
+        eng.library.active = "r1".into();
+        eng.sync_suppression(&plat);
+        assert_eq!(plat.suppressed.lock().unwrap().last().cloned().unwrap(), vec!["hid:7:82"]);
+
+        // Switch into passthrough app -> suppression cleared and key press ignored
+        eng.update_foreground_app_with_platform(Some("exe:mydouyin.exe".into()), &plat);
+        assert!(plat.suppressed.lock().unwrap().last().unwrap().is_empty());
+        let _ = eng.handle_source_event(
+            SourceEvent::Key { trigger: "hid:7:82".into(), down: true, raw_packet: None },
+            100,
+            &plat,
+        );
+        let _ = eng.handle_source_event(
+            SourceEvent::Key { trigger: "hid:7:82".into(), down: false, raw_packet: None },
+            150,
+            &plat,
+        );
+        assert!(plat.taps.lock().unwrap().is_empty(), "No global action may fire inside a passthrough app layer");
+
+        // Switch back to another app -> suppression restored and mapping fires normally
+        eng.update_foreground_app_with_platform(Some("exe:notepad.exe".into()), &plat);
+        assert_eq!(plat.suppressed.lock().unwrap().last().cloned().unwrap(), vec!["hid:7:82"]);
+        let _ = eng.handle_source_event(
+            SourceEvent::Key { trigger: "hid:7:82".into(), down: true, raw_packet: None },
+            300,
+            &plat,
+        );
+        let _ = eng.handle_source_event(
+            SourceEvent::Key { trigger: "hid:7:82".into(), down: false, raw_packet: None },
+            350,
+            &plat,
+        );
+        assert_eq!(plat.taps.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn usb_audio_mic_auto_switches_mic_and_learn_mode_suppresses_any_targeted_remote() {
+        use std::sync::Mutex;
+
+        struct UsbMicPlat {
+            log: Mutex<Vec<String>>,
+            suppressed: Mutex<Vec<(u16, u16, Vec<String>)>>,
+        }
+        impl PlatformBackend for UsbMicPlat {
+            fn platform_name(&self) -> &'static str { "darwin" }
+            fn send_keys(&self, keys: &[String], down: bool) -> Result<(), String> {
+                self.log.lock().unwrap().push(format!("keys:{}:{down}", keys.join("+")));
+                Ok(())
+            }
+            fn tap_keys(&self, keys: &[String]) -> Result<(), String> {
+                self.log.lock().unwrap().push(format!("tap:{}", keys.join("+")));
+                Ok(())
+            }
+            fn send_media(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn scroll(&self, _: bool) -> Result<(), String> { Ok(()) }
+            fn mouse_button(&self, _: MouseAction, _: bool) -> Result<(), String> { Ok(()) }
+            fn mouse_double_click(&self) -> Result<(), String> { Ok(()) }
+            fn type_text(&self, _: &str, _: bool) -> Result<(), String> { Ok(()) }
+            fn run_common(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn toggle_app(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn open_file(&self, _: &str, _: Option<&str>) -> Result<(), String> { Ok(()) }
+            fn window_op(&self, _: WindowOp) -> Result<(), String> { Ok(()) }
+            fn run_mac_shortcut(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn list_mac_shortcuts(&self) -> Vec<String> { Vec::new() }
+            fn run_ui_element(&self, _: &str, _: UiElementOp, _: &UiElementSpec) -> Result<(), String> { Ok(()) }
+            fn pick_ui_element(&self) -> Result<PickedUiElement, String> { Err("n/a".into()) }
+            fn run_app_menu(&self, _: &str, _: &[String]) -> Result<(), String> { Ok(()) }
+            fn foreground_app_id(&self) -> Option<String> { None }
+            fn focus_chat_input(&self) -> Result<bool, String> { Ok(true) }
+            fn audio_start(&self, _: f32, _: bool) -> Result<(), String> {
+                Err("virtual mic must not be required for usb_audio_mic".into())
+            }
+            fn audio_start_usb_mic(&self, v: u16, p: u16, switch_def: bool) -> Result<(), String> {
+                self.log.lock().unwrap().push(format!("usb_mic_start:{v:04X}:{p:04X}:{switch_def}"));
+                Ok(())
+            }
+            fn has_usb_audio_mic(&self, v: u16, p: u16) -> bool {
+                (v, p) == (0x1915, 0x1025)
+            }
+            fn audio_feed_pcm16k(&self, _: &[u8]) -> Result<(), String> { Ok(()) }
+            fn audio_stop(&self) {
+                self.log.lock().unwrap().push("usb_mic_stop".into());
+            }
+            fn is_virtual_mic_ready(&self) -> bool { false }
+            fn autostart_enabled(&self) -> bool { false }
+            fn set_autostart(&self, _: bool) -> Result<(), String> { Ok(()) }
+            fn permissions_status(&self) -> PermissionsSnapshot {
+                PermissionsSnapshot {
+                    accessibility_granted: true,
+                    input_monitoring_granted: true,
+                    virtual_mic_installed: false,
+                    driver_service_installed: true,
+                    platform: "darwin".into(),
+                }
+            }
+            fn open_permission_settings(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn list_detected_devices(&self) -> Vec<DetectedDevice> { Vec::new() }
+            fn sync_suppressed_keys(&self, v: u16, p: u16, triggers: &[String]) -> Result<(), String> {
+                self.suppressed.lock().unwrap().push((v, p, triggers.to_vec()));
+                Ok(())
+            }
+            fn trigger_exclusive_takeover(&self, _: bool) -> Result<String, String> { Ok("ok".into()) }
+        }
+
+        let tmp = std::env::temp_dir().join(format!("rh-usbmic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let plat = UsbMicPlat {
+            log: Mutex::new(Vec::new()),
+            suppressed: Mutex::new(Vec::new()),
+        };
+        let mut eng = RuntimeEngine::new(tmp.clone(), None);
+
+        // 1. Entering learn mode targeted at 1915:1025 MUST suppress dictation/volume/media keys
+        let _ = eng.set_learn_mode_for(
+            true,
+            Some(LearnTarget {
+                vendor: Some(0x1915),
+                product: Some(0x1025),
+                transport: Some("usb".into()),
+                ble_address: None,
+                source_id: None,
+            }),
+            &plat,
+        );
+        let sup = plat.suppressed.lock().unwrap().last().cloned().unwrap();
+        assert_eq!((sup.0, sup.1), (0x1915, 0x1025));
+        assert!(sup.2.iter().any(|t| t == "hid:12:207"), "macOS dictation key must be suppressed during learn");
+        assert!(sup.2.iter().any(|t| t == "hid:12:233"), "volume up must be suppressed during learn");
+        let _ = eng.set_learn_mode_for(false, None, &plat);
+
+        // 2. Pressing the learned voice key on a 1915:1025 remote switches to USB mic without virtual mic
+        let voice_btn = Button {
+            id: "b-voice".into(),
+            name: "语音".into(),
+            trigger: "hid:12:207".into(),
+            extra_triggers: Vec::new(),
+            role: "voice".into(),
+            rect: [0.0; 4],
+            action: Action::Voice,
+            double_action: Action::None,
+            long_action: Action::None,
+            raw_packet: None,
+        };
+        let mut voice_cfg = VoiceConfig::default();
+        voice_cfg.mic_source = remotehub_core::model::MicSource::Remote;
+        voice_cfg.trigger_keys = vec!["ralt".into()];
+        voice_cfg.trigger_mode = remotehub_core::model::TriggerMode::Hold;
+        voice_cfg.record_mode = RecordMode::Hold;
+        let profile = Profile {
+            id: "p1".into(),
+            name: "默认".into(),
+            vendor: 0x1915,
+            product: 0x1025,
+            image: String::new(),
+            version: 1,
+            buttons: vec![voice_btn],
+            app_layers: Vec::new(),
+        };
+        let remote = Remote {
+            id: "r-usbmic".into(),
+            name: "USB Composite Device".into(),
+            connections: vec![Connection {
+                transport: ConnectionTransport::Usb,
+                vendor: 0x1915,
+                product: 0x1025,
+                units: Vec::new(),
+                vendor_id_source: None,
+            }],
+            voice_protocol: Some(VoiceProtocolId::UsbAudioMic),
+            voice: voice_cfg,
+            active_profile_id: "p1".into(),
+            profiles: vec![profile],
+        };
+        eng.library.remotes = vec![remote];
+        eng.library.active = "r-usbmic".into();
+        let _ = eng.refresh_status(&plat);
+        assert!(
+            eng.status.voice_ready(),
+            "standard USB-mic remote must report voice Ready when OS exposes its UAC mic"
+        );
+
+        let (_, start_notes) = eng.handle_source_event(
+            SourceEvent::Key { trigger: "hid:12:207".into(), down: true, raw_packet: None },
+            1000,
+            &plat,
+        );
+        assert!(
+            start_notes.iter().any(|n| matches!(
+                n,
+                UiNotification::HudChanged(crate::overlays::HudSnapshot::VoiceStatus {
+                    remote_mic: true,
+                    show_meter: false,
+                    ..
+                })
+            )),
+            "standard USB-mic HUD must hide the dead level meter since audio bypasses the app"
+        );
+        let _ = eng.handle_source_event(
+            SourceEvent::Key { trigger: "hid:12:207".into(), down: false, raw_packet: None },
+            2500,
+            &plat,
+        );
+        assert_eq!(
+            *plat.log.lock().unwrap(),
+            vec![
+                "usb_mic_start:1915:1025:true",
+                "keys:ralt:true",
+                "keys:ralt:false",
+                "usb_mic_stop",
+            ]
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

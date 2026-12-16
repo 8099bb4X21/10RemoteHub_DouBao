@@ -277,13 +277,21 @@ internal fun InstalledAppPickerSheet(
     apps: List<InstalledAppInfo>,
     onDismiss: () -> Unit,
     onSelectApp: (InstalledAppInfo) -> Unit,
+    subtitle: String? = null,
+    existingLayerPackages: Set<String> = emptySet(),
+    excludePackages: Set<String> = emptySet(),
+    copySources: List<AndroidAppLayer> = emptyList(),
+    selectedCopySourceId: String? = null,
+    onSelectCopySourceId: ((String?) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var query by remember { mutableStateOf("") }
-    val filtered = remember(apps, query) {
+    val filtered = remember(apps, query, excludePackages) {
         val q = query.trim().lowercase()
-        if (q.isEmpty()) apps
-        else apps.filter { it.label.lowercase().contains(q) || it.packageName.lowercase().contains(q) }
+        apps.filter { app ->
+            app.packageName !in excludePackages &&
+                (q.isEmpty() || app.label.lowercase().contains(q) || app.packageName.lowercase().contains(q))
+        }
     }
 
     ModalBottomSheet(
@@ -299,6 +307,64 @@ internal fun InstalledAppPickerSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(title, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = rh(0xFF111827, 0xFFF2F2F7))
+            if (!subtitle.isNullOrBlank()) {
+                Text(
+                    text = subtitle,
+                    fontSize = 12.sp,
+                    color = rh(0xFF5B606A, 0xFFAEAEB2),
+                    lineHeight = 17.sp,
+                )
+            }
+            if (copySources.isNotEmpty() && onSelectCopySourceId != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "初始按键设置（可一键复制已有应用层，之后各自独立修改）",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = rh(0xFF5B606A, 0xFFAEAEB2),
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        val blankSelected = selectedCopySourceId.isNullOrBlank()
+                        Surface(
+                            shape = CircleShape,
+                            color = if (blankSelected) Color(0xFF0A84FF) else rh(0xFFF3F4F6, 0xFF2C2C2E),
+                            modifier = Modifier.clickable { onSelectCopySourceId(null) },
+                        ) {
+                            Text(
+                                text = "空白创建",
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                fontSize = 12.sp,
+                                fontWeight = if (blankSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                color = if (blankSelected) Color.White else rh(0xFF111827, 0xFFF2F2F7),
+                            )
+                        }
+                        copySources.forEach { src ->
+                            val isSel = selectedCopySourceId == src.id
+                            val count = src.overrides.size
+                            val chipLabel = if (count > 0) "复制「${src.appName}」($count 键)" else "复制「${src.appName}」"
+                            Surface(
+                                shape = CircleShape,
+                                color = if (isSel) Color(0xFF0A84FF) else rh(0xFFF3F4F6, 0xFF2C2C2E),
+                                modifier = Modifier.clickable { onSelectCopySourceId(src.id) },
+                            ) {
+                                Text(
+                                    text = chipLabel,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSel) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (isSel) Color.White else rh(0xFF111827, 0xFFF2F2F7),
+                                    maxLines = 1,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
             OutlinedTextField(
                 value = query,
                 onValueChange = { query = it },
@@ -323,6 +389,7 @@ internal fun InstalledAppPickerSheet(
                     modifier = Modifier.fillMaxWidth().heightIn(max = 380.dp),
                 ) {
                     items(filtered, key = { it.packageName }) { app ->
+                        val hasExisting = app.packageName in existingLayerPackages
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -348,7 +415,12 @@ internal fun InstalledAppPickerSheet(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                             }
-                            Text("选择 ›", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF0A84FF))
+                            Text(
+                                text = if (hasExisting) "已有层 ›" else "选择 ›",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (hasExisting) rh(0xFF6B7280, 0xFF98989D) else Color(0xFF0A84FF),
+                            )
                         }
                         HorizontalDivider(color = rh(0xFFE5E7EB, 0xFF3A3A3C), thickness = 0.6.dp)
                     }
@@ -1210,7 +1282,7 @@ internal fun GestureActionPickerSheet(
                                 )
 
                                 Text(
-                                    text = "系统级快捷键（如 Ctrl + W 切换三星 DeX / 镜像模式）需要手机已 Root 并在「设置 → 高级（已检测到 Root）」开启 Root 增强模式；Ctrl + C / V / X / A 在未 Root 时也会自动在输入框内生效。",
+                                    text = "系统级快捷键（如 Ctrl + W 切换三星 DeX / 镜像模式）支持在「设置 → 键盘快捷键授权」通过 Shizuku（免 Root 推荐）或 Root 增强模式发送；Ctrl + C / V / X / A 在输入框内免授权也可用。",
                                     fontSize = 11.sp,
                                     color = rh(0xFF6B7280, 0xFF98989D),
                                     lineHeight = 16.sp,

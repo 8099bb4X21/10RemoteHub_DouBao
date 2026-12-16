@@ -1,6 +1,6 @@
 # 10RemoteHub AI 安装与排障说明（给 AI 助手读）
 
-> **本说明对应 10RemoteHub v1.1.2（2026-12-14 发布）**，随每个版本自动生成。最新版永远在：
+> **本说明对应 10RemoteHub v1.1.3（2026-12-17 发布）**，随每个版本自动生成。最新版永远在：
 > - https://raw.githubusercontent.com/yizhixiaoheigou/10RemoteHub/main/AI-GUIDE.md
 > - 国内打不开时：https://gh-proxy.com/https://raw.githubusercontent.com/yizhixiaoheigou/10RemoteHub/main/AI-GUIDE.md
 >
@@ -8,17 +8,17 @@
 
 ## 先核对版本
 
-- 用户已经装了 10RemoteHub：请用户在 App 的「通用设置」里看版本号。比 v1.1.2 旧就先更新（电脑端在「通用设置」点「检查更新」一键安装；Android 在「设置 → 关于与更新」），再按下文操作。
-- 还没装：从下表下载 v1.1.2。
+- 用户已经装了 10RemoteHub：请用户在 App 的「通用设置」里看版本号。比 v1.1.3 旧就先更新（电脑端在「通用设置」点「检查更新」一键安装；Android 在「设置 → 关于与更新」），再按下文操作。
+- 还没装：从下表下载 v1.1.3。
 
 ## 下载安装包
 
 | 设备 | 官方地址 | 国内打不开时 |
 |---|---|---|
-| macOS（Apple 芯片 M1–M4） | [10RemoteHub-1.1.2-macos-arm64-Setup.pkg](https://github.com/yizhixiaoheigou/10RemoteHub/releases/download/v1.1.2/10RemoteHub-1.1.2-macos-arm64-Setup.pkg) | [国内备用](https://gh-proxy.com/https://github.com/yizhixiaoheigou/10RemoteHub/releases/download/v1.1.2/10RemoteHub-1.1.2-macos-arm64-Setup.pkg) |
-| macOS（Intel） | [10RemoteHub-1.1.2-macos-x64-Setup.pkg](https://github.com/yizhixiaoheigou/10RemoteHub/releases/download/v1.1.2/10RemoteHub-1.1.2-macos-x64-Setup.pkg) | [国内备用](https://gh-proxy.com/https://github.com/yizhixiaoheigou/10RemoteHub/releases/download/v1.1.2/10RemoteHub-1.1.2-macos-x64-Setup.pkg) |
-| Windows 10 / 11（64 位） | [10RemoteHub-1.1.2-win-x64-Setup.exe](https://github.com/yizhixiaoheigou/10RemoteHub/releases/download/v1.1.2/10RemoteHub-1.1.2-win-x64-Setup.exe) | [国内备用](https://gh-proxy.com/https://github.com/yizhixiaoheigou/10RemoteHub/releases/download/v1.1.2/10RemoteHub-1.1.2-win-x64-Setup.exe) |
-| Android 8.0+（64 位） | [10RemoteHub-1.1.2-android-arm64.apk](https://github.com/yizhixiaoheigou/10RemoteHub/releases/download/v1.1.2/10RemoteHub-1.1.2-android-arm64.apk) | [国内备用](https://gh-proxy.com/https://github.com/yizhixiaoheigou/10RemoteHub/releases/download/v1.1.2/10RemoteHub-1.1.2-android-arm64.apk) |
+| macOS（Apple 芯片 M1–M4） | [10RemoteHub-1.1.3-macos-arm64-Setup.pkg](https://github.com/yizhixiaoheigou/10RemoteHub/releases/download/v1.1.3/10RemoteHub-1.1.3-macos-arm64-Setup.pkg) | [国内备用](https://gh-proxy.com/https://github.com/yizhixiaoheigou/10RemoteHub/releases/download/v1.1.3/10RemoteHub-1.1.3-macos-arm64-Setup.pkg) |
+| macOS（Intel） | [10RemoteHub-1.1.3-macos-x64-Setup.pkg](https://github.com/yizhixiaoheigou/10RemoteHub/releases/download/v1.1.3/10RemoteHub-1.1.3-macos-x64-Setup.pkg) | [国内备用](https://gh-proxy.com/https://github.com/yizhixiaoheigou/10RemoteHub/releases/download/v1.1.3/10RemoteHub-1.1.3-macos-x64-Setup.pkg) |
+| Windows 10 / 11（64 位） | [10RemoteHub-1.1.3-win-x64-Setup.exe](https://github.com/yizhixiaoheigou/10RemoteHub/releases/download/v1.1.3/10RemoteHub-1.1.3-win-x64-Setup.exe) | [国内备用](https://gh-proxy.com/https://github.com/yizhixiaoheigou/10RemoteHub/releases/download/v1.1.3/10RemoteHub-1.1.3-win-x64-Setup.exe) |
+| Android 8.0+（64 位） | [10RemoteHub-1.1.3-android-arm64.apk](https://github.com/yizhixiaoheigou/10RemoteHub/releases/download/v1.1.3/10RemoteHub-1.1.3-android-arm64.apk) | [国内备用](https://gh-proxy.com/https://github.com/yizhixiaoheigou/10RemoteHub/releases/download/v1.1.3/10RemoteHub-1.1.3-android-arm64.apk) |
 
 - macOS 需要 12 或更新；不确定芯片时看「苹果菜单 → 关于本机」。Mac 包为项目自签名，被拦时到「系统设置 → 隐私与安全性」点「仍要打开」。
 - Windows 包未签名，SmartScreen 提示时点「更多信息 → 仍要运行」。
@@ -27,7 +27,7 @@
 
 ## 安装、接入与排障（完整正文）
 
-以下是 v1.1.2 的 AI 协作指南原文。
+以下是 v1.1.3 的 AI 协作指南原文。
 
 ### 10RemoteHub AI 协作指南（v1.0）
 
@@ -78,7 +78,7 @@
 
 ### 4. 先判断遥控器属于哪一类
 
-App「复制给 AI 的求助」里有「遥控器类型：第 N 类」时直接用它；没有就按下面的顺序问用户，每次只问一个问题。四类的完整说明、实测机与各平台状态见 [docs/REMOTE-TYPES.md](https://github.com/yizhixiaoheigou/10RemoteHub/blob/v1.1.2/v1/docs/REMOTE-TYPES.md)。
+App「复制给 AI 的求助」里有「遥控器类型：第 N 类」时直接用它；没有就按下面的顺序问用户，每次只问一个问题。四类的完整说明、实测机与各平台状态见 [docs/REMOTE-TYPES.md](https://github.com/yizhixiaoheigou/10RemoteHub/blob/v1.1.3/v1/docs/REMOTE-TYPES.md)。
 
 1. **有没有一个插在电脑上的 USB 小接收器？** 有 → **第 1 类 2.4G 接收器遥控器**（实测机 `0416:0602`，运营商机顶盒配套；另已支持 `0416:0601` / `XFDA200_A`，Windows 与 `0416:0602` 一样接管 `MI_03` 语音与 `MI_04` 按键接口，从 1.1.x 升级后要在「接管接收器」里重新接管一次；其蓝牙模式无通知音频，收音必须插 2.4G 接收器）。
 2. **能不能在系统蓝牙里配对上？** 配不上；或配上了但 App 选设备页显示「系统拒绝加载这只遥控器的按键」（Windows 设备管理器里报 Code 10）→ **第 4 类 蓝牙棒直连遥控器**（实测机 `0416:0300` 运营商 BLE 机顶盒遥控器、`2717:32B8` 小米万能遥控器）。`2717:32B8` 能配对、能读键，但电脑自带蓝牙只收到约 1/4 的声音，要用遥控器麦克风也归第 4 类。
@@ -124,7 +124,8 @@ ID 已知时直接对照：`0416:0602`、`0416:0601` → 1，`620A:0407` → 2�
    - `ble start … ble end … chunks=N audio_ms=M`：遥控器的声音有没有到 App。`chunks=0` → 收音链路问题（4 类看蓝牙棒；3 类 Mac 看蓝牙权限）。
    - `vmic take self_unmuted=… volume_restored=… held_others=… default_mic=…`（Windows，每次说完一行）：`self_unmuted>0` 表示有程序（如微信输入法）在录音时静音过 App，已自动解除；`held_others` 是说话期间被暂时静音、说完已恢复的其他程序；`default_mic=already_virtual_before_take` 表示说话前系统默认麦克风就停在 CABLE Output，让用户在声音设置里切回自己的麦克风；`restore_failed` 同样需手动切回。
    - 2.4G 接收器（`0416:0602` / `0416:0601`）在 Windows / Linux 上收不到声或提前截断，同时看 `logs/usb-0416.log`（仅记接口端点、控制帧与命令耗时，不含音频内容，已自动随「导出日志」打包）。
-4. 还不清楚，Windows 上打开「语音设置 → 录下遥控器的声音」再说一次，对比两段录音：第 1 段（送进虚拟麦克风）没声音 → 遥控器或解码问题；第 1 段有、第 2 段（CABLE Output 收到）没有 → 虚拟麦克风这一段被别的程序干扰；两段都有 → 输入法没在听虚拟麦克风，回到第 2 步查输入法的麦克风选择。「语音设置 → 检查虚拟声卡」可单独确认虚拟麦克风通不通。
+4. 按语音键或某个键完全没反应（没有提示、日志里也没有开流），让用户点「通用设置 → 诊断日志 → 录一段给开发者」照提示按几下，把桌面上的「10RemoteHub-按键录制-…txt」发来：里面逐条列出每个按键码和原始字节、接收器自己的语音键报文、开流 / 关流以及程序怎么处理的，一份就能看出是哪一路信号没到。
+5. 还不清楚，Windows 上打开「语音设置 → 录下遥控器的声音」再说一次，对比两段录音：第 1 段（送进虚拟麦克风）没声音 → 遥控器或解码问题；第 1 段有、第 2 段（CABLE Output 收到）没有 → 虚拟麦克风这一段被别的程序干扰；两段都有 → 输入法没在听虚拟麦克风，回到第 2 步查输入法的麦克风选择。「语音设置 → 检查虚拟声卡」可单独确认虚拟麦克风通不通。
 
 **⑥ 手机扫码遥控**
 - 看 `logs/phone-remote.log`（位置同上）：「服务已启动，端口 N」里 N 不是 8765，说明原端口被别的程序占着，已自动换端口，手机重新扫码即可。

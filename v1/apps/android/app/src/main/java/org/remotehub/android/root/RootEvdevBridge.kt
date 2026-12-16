@@ -7,9 +7,12 @@ import org.remotehub.android.core.AndroidRemoteProfile
 import java.io.BufferedReader
 import java.io.BufferedWriter
 import java.io.File
+import java.io.IOException
 import java.io.InputStreamReader
 import java.io.OutputStreamWriter
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.concurrent.thread
 
 data class RootInputDevice(
@@ -18,6 +21,12 @@ data class RootInputDevice(
     val name: String,
     val transport: String,
     val connected: Boolean,
+)
+
+data class RootCheckResult(
+    val available: Boolean,
+    val suBinary: String? = null,
+    val detail: String = "",
 )
 
 /**
@@ -78,10 +87,24 @@ object RootDeviceMatcher {
 object RootEvdevBridge {
     const val DAEMON_NAME = "libremotehub_rootd.so"
 
+    internal val KNOWN_SU_PATHS: List<String> = listOf(
+        "/system/bin/su",
+        "/system/xbin/su",
+        "/sbin/su",
+        "/su/bin/su",
+        "/vendor/bin/su",
+        "/data/adb/ksu/bin/su",
+        "/data/adb/ap/bin/su",
+        "/data/adb/magisk/su",
+    )
+
     @Volatile
     private var process: Process? = null
     private var writer: BufferedWriter? = null
     private val sessionSeq = AtomicLong(0L)
+
+    @Volatile
+    private var resolvedSuBinary: String? = null
 
     @Volatile
     var isRunning: Boolean = false
@@ -95,15 +118,109 @@ object RootEvdevBridge {
     var lastDevices: List<RootInputDevice> = emptyList()
         private set
 
-    fun isRootAvailable(): Boolean =
-        runCatching {
-            val proc = ProcessBuilder("su", "-c", "id").start()
-            val out = proc.inputStream.bufferedReader().readText()
-            proc.waitFor() == 0 && out.contains("uid=0")
-        }.getOrDefault(false)
+    /**
+     * Pure candidate resolver (PATH `"su"` first, followed by existing absolute su paths) so
+     * Magisk / KernelSU / APatch / custom ROM PATH differences are handled without blind hangs.
+     */
+    internal fun resolveSuCandidates(
+        preferred: String? = null,
+        existsCheck: (String) -> Boolean = { File(it).exists() },
+    ): List<String> {
+        val out = LinkedHashSet<String>()
+        if (!preferred.isNullOrBlank()) {
+            out.add(preferred)
+        }
+        out.add("su")
+        for (path in KNOWN_SU_PATHS) {
+            if (existsCheck(path)) {
+                out.add(path)
+            }
+        }
+        return out.toList()
+    }
+
+    internal fun shellQuoteSingle(raw: String): String =
+        "'" + raw.replace("'", "'\"'\"'") + "'"
+
+    /**
+     * Probes Root availability with multi-path `su` lookup, timeout protection, and actionable
+     * diagnostic feedback (never silently swallowing denied/timeout/KernelSU whitelist causes).
+     */
+    fun checkRoot(timeoutMs: Long = 4_000L): RootCheckResult {
+        val candidates = resolveSuCandidates(preferred = resolvedSuBinary)
+        var sawBinary = false
+        var lastError = ""
+        for (suBin in candidates) {
+            val probe = runSingleSuIdCheck(suBin, timeoutMs)
+            if (probe.available) {
+                resolvedSuBinary = suBin
+                return probe
+            }
+            if (probe.suBinary != null) {
+                sawBinary = true
+                lastError = probe.detail
+                // If `su` was found and explicitly timed out or denied permission, stop trying other
+                // aliases pointing to the same superuser manager so we don't pop multiple dialogs.
+                if (probe.detail.contains("超时") || probe.detail.contains("拒绝") || probe.detail.contains("未通过")) {
+                    return probe
+                }
+            } else if (lastError.isEmpty()) {
+                lastError = probe.detail
+            }
+        }
+        val finalDetail = if (sawBinary && lastError.isNotEmpty()) {
+            lastError
+        } else {
+            "未检测到 Root 权限（su）。如未 Root，推荐直接使用上方「Shizuku 免 Root 授权」；如已用 KernelSU / APatch，请先在对应管理器中为 10RemoteHub 开启 Root 权限后再点重试。"
+        }
+        return RootCheckResult(available = false, suBinary = null, detail = finalDetail)
+    }
+
+    fun isRootAvailable(timeoutMs: Long = 4_000L): Boolean = checkRoot(timeoutMs).available
+
+    private fun runSingleSuIdCheck(suBin: String, timeoutMs: Long): RootCheckResult {
+        val proc = try {
+            ProcessBuilder(suBin, "-c", "id")
+                .redirectErrorStream(true)
+                .start()
+        } catch (e: IOException) {
+            return RootCheckResult(available = false, suBinary = null, detail = e.message.orEmpty())
+        } catch (e: Exception) {
+            return RootCheckResult(available = false, suBinary = null, detail = e.message.orEmpty())
+        }
+
+        val outputRef = AtomicReference("")
+        val readerThread = thread(isDaemon = true, name = "rh-su-probe") {
+            val text = runCatching { proc.inputStream.bufferedReader(Charsets.UTF_8).readText() }.getOrDefault("")
+            outputRef.set(text)
+        }
+        val finished = runCatching { proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+        if (!finished) {
+            runCatching { proc.destroyForcibly() }
+            return RootCheckResult(
+                available = false,
+                suBinary = suBin,
+                detail = "等待 Root 授权弹窗超时，请重试并在 Magisk / KernelSU 弹窗中点击「允许」。",
+            )
+        }
+        runCatching { readerThread.join(300L) }
+        val exitCode = runCatching { proc.exitValue() }.getOrDefault(-1)
+        val out = outputRef.get().trim()
+        if (exitCode == 0 && out.contains("uid=0")) {
+            return RootCheckResult(available = true, suBinary = suBin, detail = "已获取 Root 权限（$suBin）")
+        }
+        val reason = out.lines().firstOrNull { it.isNotBlank() }?.take(120).orEmpty()
+        val detail = buildString {
+            append("Root 授权未通过（退出码 $exitCode")
+            if (reason.isNotEmpty()) append("：$reason")
+            append("）。如使用 Magisk 请确认未在排除列表（DenyList）中；如使用 KernelSU / APatch 请先在管理器中允许本应用。")
+        }
+        return RootCheckResult(available = false, suBinary = suBin, detail = detail)
+    }
 
     fun start(
         context: Context,
+        suBinary: String? = resolvedSuBinary,
         onKey: (trigger: String, scanCode: Int, down: Boolean, vendor: Int, product: Int) -> Unit,
         onDevices: (List<RootInputDevice>) -> Unit = {},
         onReady: (uinputAvailable: Boolean) -> Unit = {},
@@ -116,9 +233,10 @@ object RootEvdevBridge {
             onError("未找到 Root 底层组件：${bin.absolutePath}")
             return false
         }
+        val su = suBinary?.takeIf { it.isNotBlank() } ?: "su"
         val mySeq = sessionSeq.incrementAndGet()
         return runCatching {
-            val proc = ProcessBuilder("su", "-c", bin.absolutePath)
+            val proc = ProcessBuilder(su, "-c", shellQuoteSingle(bin.absolutePath))
                 .redirectErrorStream(true)
                 .start()
             process = proc
@@ -127,13 +245,21 @@ object RootEvdevBridge {
 
             thread(isDaemon = true, name = "rh-rootd-reader-$mySeq") {
                 val reader = BufferedReader(InputStreamReader(proc.inputStream, Charsets.UTF_8))
+                val nonJsonLines = ArrayDeque<String>(6)
+                var sawReady = false
                 while (sessionSeq.get() == mySeq) {
                     val line = runCatching { reader.readLine() }.getOrNull()?.trim() ?: break
-                    if (!line.startsWith("{")) continue
+                    if (line.isEmpty()) continue
+                    if (!line.startsWith("{")) {
+                        if (nonJsonLines.size >= 4) nonJsonLines.removeFirst()
+                        nonJsonLines.addLast(line.take(160))
+                        continue
+                    }
                     runCatching {
                         val obj = JSONObject(line)
                         when (obj.optString("event")) {
                             "ready" -> {
+                                sawReady = true
                                 val avail = obj.optBoolean("uinput_available")
                                 uinputAvailable = avail
                                 onReady(avail)
@@ -169,6 +295,9 @@ object RootEvdevBridge {
                     isRunning = false
                     uinputAvailable = false
                     lastDevices = emptyList()
+                    if (!sawReady && nonJsonLines.isNotEmpty()) {
+                        onError("Root 组件启动失败：${nonJsonLines.joinToString(" | ")}")
+                    }
                     onExit(code)
                 }
             }

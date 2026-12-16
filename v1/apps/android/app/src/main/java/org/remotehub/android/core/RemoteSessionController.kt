@@ -20,8 +20,11 @@ import android.hardware.usb.UsbManager
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
+import android.widget.Toast
 import android.view.inputmethod.InputMethodManager
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
@@ -56,6 +59,8 @@ import org.remotehub.android.phoneremote.str
 import org.remotehub.android.root.RootDeviceMatcher
 import org.remotehub.android.root.RootEvdevBridge
 import org.remotehub.android.root.RootInputDevice
+import org.remotehub.android.shizuku.ShizukuInputBridge
+import org.remotehub.android.shizuku.ShizukuStatus
 import org.remotehub.android.service.BootCompletedReceiver
 import org.remotehub.android.service.RemoteAccessibilityService
 import org.remotehub.android.service.RemoteImeService
@@ -251,6 +256,10 @@ data class AndroidSessionUiState(
     val rootUinputReady: Boolean = false,
     val rootExclusiveGrabEnabled: Boolean = false,
     val rootWatchedDeviceLabel: String = "",
+    val rootStatusDetail: String = "",
+    val shizukuStatus: ShizukuStatus = ShizukuStatus.NOT_INSTALLED,
+    val shizukuUid: Int = -1,
+    val shizukuDetail: String = "",
     val accessibilityEnabled: Boolean = false,
     val batteryOptimizationIgnored: Boolean = false,
     val overlayPermissionGranted: Boolean = false,
@@ -290,6 +299,9 @@ data class AndroidSessionUiState(
 
     val editingLayer: AndroidAppLayer?
         get() = activeRemote?.appLayers?.firstOrNull { it.id == editingLayerId }
+
+    val hardwareShortcutReady: Boolean
+        get() = (rootRunning && rootUinputReady) || shizukuStatus == ShizukuStatus.READY
 }
 
 /**
@@ -377,6 +389,25 @@ class RemoteSessionController(
             "hid:7:40", "hid:12:65" -> KeyEvent.KEYCODE_DPAD_CENTER
             "hid:12:548", "hid:7:41" -> KeyEvent.KEYCODE_BACK
             else -> 0
+        }
+    }
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var initialRootProbeDone: Boolean = false
+
+    @Volatile
+    private var lastShortcutToastMs: Long = 0L
+
+    private fun showShortcutToastThrottled(message: String) {
+        val now = System.currentTimeMillis()
+        if (now - lastShortcutToastMs < 3_000L) return
+        lastShortcutToastMs = now
+        mainHandler.post {
+            runCatching {
+                Toast.makeText(context.applicationContext, message, Toast.LENGTH_LONG).show()
+            }
         }
     }
 
@@ -531,7 +562,9 @@ class RemoteSessionController(
         onWebPollKeyLearn = { pollWebKeyLearn() },
         onWebSaveBinding = { remoteId, bindingMap -> webSaveBinding(remoteId, bindingMap) },
         onWebDeleteBinding = { remoteId, bindingId -> webDeleteBinding(remoteId, bindingId) },
-        onWebSaveAppLayer = { remoteId, pkg, appName, enabled -> webSaveAppLayer(remoteId, pkg, appName, enabled) },
+        onWebSaveAppLayer = { remoteId, pkg, appName, enabled, passthrough, copyFromLayerId, overwrite ->
+            webSaveAppLayer(remoteId, pkg, appName, enabled, passthrough, copyFromLayerId, overwrite)
+        },
         onWebDeleteAppLayer = { remoteId, layerId -> webDeleteAppLayer(remoteId, layerId) },
         onWebSaveLayerOverride = { remoteId, layerId, bindingId, slotId, specMap ->
             webSaveLayerOverride(remoteId, layerId, bindingId, slotId, specMap)
@@ -612,6 +645,15 @@ class RemoteSessionController(
             }
         }
         runCatching { NineKeyDictionary.preloadAsync(context.applicationContext) }
+        ShizukuInputBridge.init(context.applicationContext) { shState ->
+            _uiState.update {
+                it.copy(
+                    shizukuStatus = shState.status,
+                    shizukuUid = shState.uid,
+                    shizukuDetail = shState.detail,
+                )
+            }
+        }
         syncAccessibilityIntercept()
         refreshSystemStates()
         refreshInstalledApps()
@@ -658,12 +700,17 @@ class RemoteSessionController(
         return overridden ?: binding.specFor(slot)
     }
 
+    private fun isForegroundLayerPassthrough(st: AndroidSessionUiState): Boolean =
+        activeLayerForForeground(st)?.passthrough == true
+
     /**
      * Once a remote button is learned into the active remote (and remapping is enabled), it is
      * IMMEDIATELY taken over & suppressed so it never leaks into Android's default behavior —
-     * unless the user explicitly sets its single action to [AndroidKeyAction.PASSTHROUGH].
+     * unless the foreground App Layer has `passthrough = true` (Issue #31) or the user explicitly
+     * sets its single action to [AndroidKeyAction.PASSTHROUGH].
      */
     private fun shouldSuppressBinding(st: AndroidSessionUiState, binding: AndroidKeyBinding): Boolean {
+        if (isForegroundLayerPassthrough(st)) return false
         val single = resolveEffectiveSpec(st, binding, AndroidGestureSlot.SINGLE)
         val dbl = resolveEffectiveSpec(st, binding, AndroidGestureSlot.DOUBLE)
         val lng = resolveEffectiveSpec(st, binding, AndroidGestureSlot.LONG_PRESS)
@@ -675,7 +722,12 @@ class RemoteSessionController(
 
     private fun syncAccessibilityIntercept() {
         val st = _uiState.value
-        val activeBindings = st.bindings.filter { shouldSuppressBinding(st, it) }
+        val passthroughNow = isForegroundLayerPassthrough(st)
+        val activeBindings = if (passthroughNow) {
+            emptyList()
+        } else {
+            st.bindings.filter { shouldSuppressBinding(st, it) }
+        }
         RemoteAccessibilityService.suppressedKeyCodes = activeBindings
             .filter { it.keyCode > 0 }
             .map { it.keyCode }
@@ -687,7 +739,15 @@ class RemoteSessionController(
         // Keep full interception on for the ENTIRE photoLearningMode / probeMode so keys NEVER leak out!
         RemoteAccessibilityService.learningMode = st.probeMode || st.learningMode || st.photoLearningMode
         RemoteAccessibilityService.interceptEnabled =
-            (st.remappingEnabled && RemoteAccessibilityService.instance != null) || st.bleConnected
+            ((st.remappingEnabled && !passthroughNow) && RemoteAccessibilityService.instance != null) ||
+                (st.bleConnected && !passthroughNow)
+        if (RootEvdevBridge.isRunning && st.rootExclusiveGrabEnabled) {
+            if (passthroughNow) {
+                RootEvdevBridge.stopWatch()
+            } else if (RootEvdevBridge.lastDevices.isNotEmpty() && st.rootWatchedDeviceLabel.isBlank()) {
+                syncRootWatchTarget(RootEvdevBridge.lastDevices)
+            }
+        }
     }
 
     fun refreshSystemStates() {
@@ -721,17 +781,31 @@ class RemoteSessionController(
         if (hasBluetoothConnectPermission()) {
             refreshBondedDevices()
         }
-        scope.launch {
-            val hasRoot = RootEvdevBridge.isRootAvailable()
-            _uiState.update {
-                it.copy(
-                    rootAvailable = hasRoot,
-                    rootRunning = RootEvdevBridge.isRunning,
-                    rootUinputReady = RootEvdevBridge.uinputAvailable,
-                )
-            }
-            if (hasRoot && bindingStore?.loadRootEnhancedEnabled() == true && !RootEvdevBridge.isRunning) {
-                toggleRootEnhancedMode(true)
+        val shState = ShizukuInputBridge.refreshState(autoBindIfPermitted = true)
+        _uiState.update {
+            it.copy(
+                shizukuStatus = shState.status,
+                shizukuUid = shState.uid,
+                shizukuDetail = shState.detail,
+            )
+        }
+        val rootPrefEnabled = bindingStore?.loadRootEnhancedEnabled() == true
+        val shouldProbeRoot = rootPrefEnabled || !initialRootProbeDone || RootEvdevBridge.isRunning
+        if (shouldProbeRoot) {
+            initialRootProbeDone = true
+            scope.launch {
+                val check = RootEvdevBridge.checkRoot(timeoutMs = 4_000L)
+                _uiState.update {
+                    it.copy(
+                        rootAvailable = check.available,
+                        rootRunning = RootEvdevBridge.isRunning,
+                        rootUinputReady = RootEvdevBridge.uinputAvailable,
+                        rootStatusDetail = if (check.available) check.detail else it.rootStatusDetail,
+                    )
+                }
+                if (check.available && rootPrefEnabled && !RootEvdevBridge.isRunning) {
+                    toggleRootEnhancedMode(true)
+                }
             }
         }
     }
@@ -1018,22 +1092,41 @@ class RemoteSessionController(
         _uiState.update { it.copy(editingLayerId = layerId) }
     }
 
-    fun addAppLayer(packageName: String, appName: String) {
+    fun addAppLayer(
+        packageName: String,
+        appName: String,
+        copyFromLayerId: String? = null,
+        overwriteExisting: Boolean = false,
+    ) {
         val active = _uiState.value.activeRemote ?: return
-        val existing = active.appLayers.firstOrNull { it.packageName == packageName }
-        if (existing != null) {
-            _uiState.update { it.copy(editingLayerId = existing.id) }
+        val res = AndroidAppLayerCopier.upsertLayer(
+            remote = active,
+            packageName = packageName,
+            appName = appName,
+            enabled = true,
+            copyFromLayerId = copyFromLayerId,
+            overwriteExisting = overwriteExisting,
+        )
+        if (res.existedBefore && !overwriteExisting) {
+            _uiState.update { it.copy(editingLayerId = res.targetLayer.id) }
             return
         }
-        val layer = AndroidAppLayer(packageName = packageName, appName = appName)
         val next = _uiState.value.remotes.map {
-            if (it.id == active.id) it.copy(appLayers = it.appLayers + layer) else it
+            if (it.id == active.id) res.remote else it
         }
         persistRemotes(next, active.id)
+        val msg = when {
+            res.sourceLayerName != null && res.existedBefore ->
+                "已将「${res.sourceLayerName}」的 ${res.copiedCount} 个定制键复制到「${res.targetLayer.appName}」。"
+            res.sourceLayerName != null ->
+                "已添加「${res.targetLayer.appName}」应用层（已复制「${res.sourceLayerName}」的 ${res.copiedCount} 个定制键）。"
+            else ->
+                "已添加「${res.targetLayer.appName}」专属按键层。"
+        }
         _uiState.update {
             it.copy(
-                editingLayerId = layer.id,
-                statusMessage = "已添加「$appName」专属按键层。",
+                editingLayerId = res.targetLayer.id,
+                statusMessage = msg,
             )
         }
     }
@@ -1048,6 +1141,30 @@ class RemoteSessionController(
             } else remote
         }
         persistRemotes(next, active.id)
+    }
+
+    fun setAppLayerPassthrough(layerId: String, passthrough: Boolean) {
+        val active = _uiState.value.activeRemote ?: return
+        val target = active.appLayers.firstOrNull { it.id == layerId } ?: return
+        val next = _uiState.value.remotes.map { remote ->
+            if (remote.id == active.id) {
+                remote.copy(
+                    appLayers = remote.appLayers.map {
+                        if (it.id == layerId) it.copy(passthrough = passthrough) else it
+                    },
+                )
+            } else remote
+        }
+        persistRemotes(next, active.id)
+        _uiState.update {
+            it.copy(
+                statusMessage = if (passthrough) {
+                    "已设为在「${target.appName}」暂停改键：切到该应用时遥控器原键直通。"
+                } else {
+                    "已恢复在「${target.appName}」启用自定义按键映射。"
+                },
+            )
+        }
     }
 
     fun deleteAppLayer(layerId: String) {
@@ -1513,6 +1630,39 @@ class RemoteSessionController(
         }
     }
 
+    fun requestShizukuAuthorization() {
+        val hint = ShizukuInputBridge.requestPermissionOrConnect()
+        val shState = ShizukuInputBridge.currentState
+        _uiState.update {
+            it.copy(
+                shizukuStatus = shState.status,
+                shizukuUid = shState.uid,
+                shizukuDetail = shState.detail.ifBlank { hint },
+                statusMessage = hint,
+            )
+        }
+    }
+
+    fun openShizukuApp() {
+        val opened = ShizukuInputBridge.openShizukuApp(context.applicationContext)
+        if (!opened) {
+            _uiState.update {
+                it.copy(statusMessage = "手机上尚未安装 Shizuku，请先安装并开启 Shizuku 服务。")
+            }
+        }
+    }
+
+    fun refreshShizukuStatus() {
+        val shState = ShizukuInputBridge.refreshState(autoBindIfPermitted = true)
+        _uiState.update {
+            it.copy(
+                shizukuStatus = shState.status,
+                shizukuUid = shState.uid,
+                shizukuDetail = shState.detail,
+            )
+        }
+    }
+
     fun toggleRootEnhancedMode(enable: Boolean) {
         bindingStore?.saveRootEnhancedEnabled(enable)
         if (!enable) {
@@ -1527,9 +1677,15 @@ class RemoteSessionController(
             }
             return
         }
+        _uiState.update {
+            it.copy(
+                rootStatusDetail = "正在请求 Root 授权，请留意 Magisk / KernelSU 弹窗…",
+                statusMessage = "正在请求 Root 授权…",
+            )
+        }
         scope.launch {
-            val hasRoot = RootEvdevBridge.isRootAvailable()
-            if (!hasRoot) {
+            val check = RootEvdevBridge.checkRoot(timeoutMs = 15_000L)
+            if (!check.available) {
                 bindingStore?.saveRootEnhancedEnabled(false)
                 _uiState.update {
                     it.copy(
@@ -1537,13 +1693,15 @@ class RemoteSessionController(
                         rootRunning = false,
                         rootUinputReady = false,
                         rootWatchedDeviceLabel = "",
-                        statusMessage = "未检测到 Root 权限，将继续使用非 Root 模式。",
+                        rootStatusDetail = check.detail,
+                        statusMessage = check.detail,
                     )
                 }
                 return@launch
             }
             val started = RootEvdevBridge.start(
                 context = context.applicationContext,
+                suBinary = check.suBinary,
                 onKey = { trigger, scanCode, down, _, _ ->
                     handleRootEvdevKey(trigger = trigger, scanCode = scanCode, down = down)
                 },
@@ -1551,10 +1709,24 @@ class RemoteSessionController(
                     syncRootWatchTarget(devs)
                 },
                 onReady = { uinputAvail ->
-                    _uiState.update { it.copy(rootUinputReady = uinputAvail) }
+                    _uiState.update {
+                        it.copy(
+                            rootUinputReady = uinputAvail,
+                            rootStatusDetail = if (uinputAvail) {
+                                "Root 底层组件已运行（硬件键盘快捷键已就绪）"
+                            } else {
+                                "Root 已运行，但系统未开放虚拟键盘通道；可改用上方 Shizuku 免 Root 授权发送快捷键。"
+                            },
+                        )
+                    }
                 },
                 onError = { msg ->
-                    _uiState.update { it.copy(statusMessage = "Root 增强提示：$msg") }
+                    _uiState.update {
+                        it.copy(
+                            rootStatusDetail = msg,
+                            statusMessage = "Root 增强提示：$msg",
+                        )
+                    }
                 },
                 onExit = { exitCode ->
                     _uiState.update {
@@ -1576,6 +1748,7 @@ class RemoteSessionController(
                     rootAvailable = true,
                     rootRunning = started,
                     rootUinputReady = RootEvdevBridge.uinputAvailable,
+                    rootStatusDetail = if (started) check.detail else it.rootStatusDetail,
                     statusMessage = if (started) {
                         "已启用 Root 增强模式（硬件键盘快捷键已就绪）。"
                     } else {
@@ -1648,6 +1821,7 @@ class RemoteSessionController(
             }
             return
         }
+        if (isForegroundLayerPassthrough(st)) return
         val cursorKc = hidTriggerToCursorKeyCode(trigger)
         if (cursorKc == KeyEvent.KEYCODE_BACK && svc?.isHudVisible() == true) {
             if (down) svc.hideHudOverlay()
@@ -2059,13 +2233,29 @@ class RemoteSessionController(
                 val tokens = AndroidKeyComboCatalog.parseTokens(spec.param)
                 if (tokens.isNotEmpty()) {
                     val pretty = AndroidKeyComboCatalog.displayLabel(spec.param)
-                    if (RootEvdevBridge.isRunning && RootEvdevBridge.uinputAvailable) {
+                    val rootReady = RootEvdevBridge.isRunning && RootEvdevBridge.uinputAvailable
+                    val shizukuStatus = ShizukuInputBridge.currentState.status
+                    val shizukuUsable = shizukuStatus == ShizukuStatus.READY || shizukuStatus == ShizukuStatus.CONNECTING
+                    if (rootReady || shizukuUsable) {
                         scope.launch(Dispatchers.IO) {
-                            val ok = RootEvdevBridge.tapKeys(tokens)
-                            if (!ok) {
-                                _uiState.update {
-                                    it.copy(statusMessage = "发送快捷键「$pretty」失败，请确认 Root 增强模式正常运行。")
+                            var sent = false
+                            var lastErr = ""
+                            if (rootReady) {
+                                sent = RootEvdevBridge.tapKeys(tokens)
+                                if (!sent) lastErr = "Root 发送失败"
+                            }
+                            if (!sent && shizukuUsable) {
+                                val res = ShizukuInputBridge.tapKeys(tokens)
+                                if (res.isSuccess) {
+                                    sent = true
+                                } else {
+                                    lastErr = res.exceptionOrNull()?.message ?: "Shizuku 发送失败"
                                 }
+                            }
+                            if (!sent) {
+                                val msg = "发送快捷键「$pretty」失败：$lastErr"
+                                _uiState.update { it.copy(statusMessage = msg) }
+                                showShortcutToastThrottled(msg)
                             }
                         }
                     } else {
@@ -2078,15 +2268,9 @@ class RemoteSessionController(
                             else -> false
                         }
                         if (!handled) {
-                            _uiState.update {
-                                it.copy(
-                                    statusMessage = if (it.rootAvailable) {
-                                        "快捷键「$pretty」需要先在「设置 → 高级（已检测到 Root）」开启 Root 增强模式。"
-                                    } else {
-                                        "快捷键「$pretty」需要已 Root 设备开启「Root 增强模式」才能发送给系统。"
-                                    },
-                                )
-                            }
+                            val msg = "快捷键「$pretty」需要先在「设置 → 键盘快捷键授权」开启 Shizuku（免 Root）或 Root 增强模式。"
+                            _uiState.update { it.copy(statusMessage = msg) }
+                            showShortcutToastThrottled(msg)
                         }
                     }
                 }
@@ -2372,6 +2556,7 @@ class RemoteSessionController(
                 }
                 continue
             }
+            if (isForegroundLayerPassthrough(st)) continue
             val cursorKc = hidTriggerToCursorKeyCode(edge.trigger)
             if (cursorKc == KeyEvent.KEYCODE_BACK && svc?.isHudVisible() == true) {
                 if (edge.down) svc.hideHudOverlay()
@@ -2851,6 +3036,7 @@ class RemoteSessionController(
             "packageName" to layer.packageName,
             "appName" to layer.appName,
             "enabled" to layer.enabled,
+            "passthrough" to layer.passthrough,
             "overrides" to ovMap,
         )
     }
@@ -3195,26 +3381,27 @@ class RemoteSessionController(
         packageName: String,
         appName: String,
         enabled: Boolean,
+        passthrough: Boolean? = null,
+        copyFromLayerId: String = "",
+        overwrite: Boolean = false,
     ): Result<Map<String, Any?>> = synchronized(backupLock) {
         val pkg = packageName.trim()
         if (pkg.isEmpty()) return Result.failure(IllegalArgumentException("请选择应用包名"))
         val st = _uiState.value
         val target = st.remotes.firstOrNull { it.id == remoteId }
             ?: return Result.failure(IllegalArgumentException("找不到对应遥控器"))
-        val existing = target.appLayers.firstOrNull { it.packageName == pkg }
-        val layer = if (existing != null) {
-            existing.copy(appName = appName.trim().ifEmpty { existing.appName }, enabled = enabled)
-        } else {
-            AndroidAppLayer(
-                packageName = pkg,
-                appName = appName.trim().ifEmpty { pkg },
-                enabled = enabled,
-            )
-        }
-        val nextLayers = target.appLayers.filterNot { it.id == layer.id } + layer
-        val nextRemotes = st.remotes.map { if (it.id == target.id) it.copy(appLayers = nextLayers) else it }
+        val res = AndroidAppLayerCopier.upsertLayer(
+            remote = target,
+            packageName = pkg,
+            appName = appName,
+            enabled = enabled,
+            passthrough = passthrough,
+            copyFromLayerId = copyFromLayerId.ifBlank { null },
+            overwriteExisting = overwrite,
+        )
+        val nextRemotes = st.remotes.map { if (it.id == target.id) res.remote else it }
         persistRemotes(nextRemotes, st.activeRemoteId)
-        Result.success(layerToWebMap(layer))
+        Result.success(layerToWebMap(res.targetLayer))
     }
 
     fun webDeleteAppLayer(remoteId: String, layerId: String): Boolean = synchronized(backupLock) {
@@ -3273,6 +3460,7 @@ class RemoteSessionController(
         bleBridge.disconnect()
         usbBridge?.detach()
         RootEvdevBridge.stop()
+        ShizukuInputBridge.shutdown()
         if (usbReceiverRegistered) {
             runCatching { context.applicationContext.unregisterReceiver(usbPermissionReceiver) }
             usbReceiverRegistered = false

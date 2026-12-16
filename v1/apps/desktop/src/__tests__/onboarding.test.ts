@@ -208,4 +208,36 @@ describe("Windows receiver step uses the receiver's own state", () => {
     expect(r.pendingCount).toBe(1);
     expect(isReceiverNeeded(null, [SAMPLE_REMOTE])).toBe(true);
   });
+
+  it("skips the takeover step for standard USB-audio-mic remotes (1915:1025) even when an unplugged 0416 remote is also saved", () => {
+    const usbMicRemote: RemoteData = {
+      ...SAMPLE_REMOTE,
+      id: "r-usb-mic",
+      name: "USB Mic Remote",
+      voice_protocol: "usb_audio_mic",
+      connections: [{ transport: "USB", vendor: 0x1915, product: 0x1025 }],
+    };
+    const onlyUsbMic = {
+      ...base,
+      remotes: [usbMicRemote],
+      activeRemote: usbMicRemote,
+    } as typeof base;
+    expect(isReceiverNeeded({ present: false, taken_over: false }, [usbMicRemote], usbMicRemote)).toBe(false);
+    const r1 = evaluateOnboardingReadiness({ ...onlyUsbMic, receiver: { present: false, taken_over: false } });
+    expect(r1.complete).toBe(true);
+    expect(r1.pendingCount).toBe(0);
+
+    // Also when 0416:0602 is saved in the library but unplugged while 1915:1025 is the active remote:
+    const both = {
+      ...base,
+      remotes: [SAMPLE_REMOTE, usbMicRemote],
+      activeRemote: usbMicRemote,
+    } as typeof base;
+    expect(
+      isReceiverNeeded({ present: false, taken_over: false }, [SAMPLE_REMOTE, usbMicRemote], usbMicRemote),
+    ).toBe(false);
+    const r2 = evaluateOnboardingReadiness({ ...both, receiver: { present: false, taken_over: false } });
+    expect(r2.complete).toBe(true);
+    expect(r2.pendingCount).toBe(0);
+  });
 });

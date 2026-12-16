@@ -288,6 +288,16 @@ export function toggleLosesVoiceStart(remote: Pick<RemoteData, "voice_protocol" 
   );
 }
 
+/**
+ * Hardware remotes whose voice key firmware auto-releases ~0.12 s after pressing (one-shot pulse),
+ * so physical Hold-to-Talk is impossible and must be locked to Press-to-Toggle.
+ */
+export function holdVoiceKeyUnsupported(
+  remote: Pick<RemoteData, "connections" | "voice_protocol">
+): boolean {
+  return remote.connections.some((c) => c.vendor === 0x1915 && c.product === 0x1025);
+}
+
 export function isMacPlatform(platform: string): boolean {
   return platform === "darwin" || platform === "macos";
 }
@@ -865,6 +875,29 @@ export function effectiveButton(btn: ButtonData, layer: AppLayerData | null): Bu
     double_action: ov.double ?? btn.double_action,
     long_action: ov.long ?? btn.long_action,
   };
+}
+
+/** Deep-clones an existing App Layer's key overrides for a new App Layer, keeping only valid
+ *  non-empty overrides referencing configurable buttons so backend validation always succeeds. */
+export function cloneAppLayerOverrides(
+  profile: ProfileData,
+  sourceLayerId?: string
+): AppLayerData["overrides"] {
+  if (!sourceLayerId) return {};
+  const source = profile.app_layers.find((l) => l.id === sourceLayerId);
+  if (!source) return {};
+  const configurableIds = new Set(
+    profile.buttons
+      .filter((b) => isButtonConfigurable(b) && !isVoiceButton(b))
+      .map((b) => b.id)
+  );
+  const out: AppLayerData["overrides"] = {};
+  for (const [btnId, ov] of Object.entries(source.overrides)) {
+    if (!configurableIds.has(btnId)) continue;
+    if (!ov || (!ov.single && !ov.double && !ov.long)) continue;
+    out[btnId] = structuredClone(ov);
+  }
+  return out;
 }
 
 /** App-layer double/long overrides that can never fire: the key's single action there is a mouse

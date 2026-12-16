@@ -269,6 +269,7 @@ pub struct SuppressionFilter {
     recent: VecDeque<(u64, WatchKey, bool, bool)>,
     remote_held: BTreeSet<WatchKey>,
     other_held: BTreeSet<WatchKey>,
+    swallowed_scan_downs: BTreeSet<WatchKey>,
     window_ms: u64,
 }
 
@@ -281,6 +282,7 @@ impl Default for SuppressionFilter {
             recent: VecDeque::with_capacity(128),
             remote_held: BTreeSet::new(),
             other_held: BTreeSet::new(),
+            swallowed_scan_downs: BTreeSet::new(),
             window_ms: 55,
         }
     }
@@ -291,6 +293,8 @@ impl SuppressionFilter {
         self.suppressed_triggers.clear();
         self.watched_scans.clear();
         self.watched_vks.clear();
+        self.swallowed_scan_downs.clear();
+        self.remote_held.clear();
         for t in triggers {
             let trimmed = t.trim();
             if trimmed.is_empty() {
@@ -371,6 +375,7 @@ impl SuppressionFilter {
     pub fn release_device(&mut self, is_remote: bool) {
         if is_remote {
             self.remote_held.clear();
+            self.swallowed_scan_downs.clear();
         } else {
             self.other_held.clear();
         }
@@ -397,6 +402,12 @@ impl SuppressionFilter {
     /// - `Some(true)` => proven remote key (SWALLOW)
     /// - `Some(false)` => proven non-remote key (PASS THROUGH)
     /// - `None` => no raw event correlated yet (wait briefly then fail-open to PASS THROUGH)
+    ///
+    /// CRITICAL Windows `win32k` rule for `WatchKey::Scan` (`RIM_TYPEKEYBOARD`):
+    /// Returning `1` from `WH_KEYBOARD_LL` cancels `WM_INPUT` delivery for that key event.
+    /// If `WM_KEYDOWN` fired before `WM_INPUT` (so `DOWN` passed through), we MUST NEVER swallow
+    /// its matching `WM_KEYUP` via `remote_held` — doing so leaves the key stuck down in Windows,
+    /// drops `WM_INPUT(UP)` so the app never sees release, and leaves `remote_held` wedged forever.
     pub fn decide_from_recorded(&mut self, now_ms: u64, key: WatchKey, down: bool) -> Option<bool> {
         self.prune(now_ms);
         if let Some(idx) = self
@@ -405,9 +416,29 @@ impl SuppressionFilter {
             .position(|&(_, k, d, _)| k == key && d == down)
         {
             let (_, _, _, is_remote) = self.recent.remove(idx).unwrap();
+            if matches!(key, WatchKey::Scan(_, _)) {
+                if is_remote {
+                    if down {
+                        self.swallowed_scan_downs.insert(key);
+                        return Some(true);
+                    }
+                    // Only swallow UP if its matching DOWN was actually swallowed; otherwise let
+                    // Windows see the release so the OS never thinks the key is stuck held down.
+                    return Some(self.swallowed_scan_downs.remove(&key));
+                }
+                return Some(false);
+            }
             return Some(is_remote);
         }
+        // For `WatchKey::Scan`, never fall back to `remote_held`: if `WM_INPUT` has not arrived
+        // yet, swallowing here would suppress `WM_INPUT` itself and permanently wedge the key!
+        if matches!(key, WatchKey::Scan(_, _)) {
+            return None;
+        }
         if self.remote_held.contains(&key) && !self.other_held.contains(&key) {
+            if !down {
+                self.remote_held.remove(&key);
+            }
             return Some(true);
         }
         if self.other_held.contains(&key) && !self.remote_held.contains(&key) {

@@ -86,6 +86,11 @@ pub enum SourceEvent {
         down: bool,
         raw_packet: Option<RawKeyPacket>,
     },
+    /// A USB receiver's own report of its voice key (`0416:0602` `01 82 03`), apart from any HID
+    /// key code: press (`true`) or release (`false`). The engine merges it with `hid:7:62`.
+    ReceiverVoiceKey {
+        down: bool,
+    },
     VoiceStart,
     VoicePcm16k(Vec<u8>),
     /// Non-zero count of decoded/fragment voice frames dropped before audio output.

@@ -11,7 +11,7 @@
 set -euo pipefail
 export COPYFILE_DISABLE=1
 
-PKG_VERSION="1.1.2"
+PKG_VERSION="1.1.3"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 V1_DIR="$(cd "${SCRIPT_DIR}/../../../.." && pwd)"
 REPO_ROOT="$(cd "${V1_DIR}/.." && pwd)"

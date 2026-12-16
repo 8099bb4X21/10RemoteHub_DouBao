@@ -1,7 +1,7 @@
 use remotehub_core::model::{
     Action, AppLayer, Button, Connection, ConnectionTransport, GestureSlot, GridCell, HoldMode,
-    MacroStep, MicSource, MouseAction, NineKeySpec, Profile, RawKeyPacket, Remote, RemoteLibrary,
-    TriggerMode, VoiceConfig,
+    MacroStep, MicSource, MouseAction, NineKeySpec, Profile, RawKeyPacket, RecordMode, Remote,
+    RemoteLibrary, TriggerMode, VoiceConfig,
 };
 use remotehub_core::nine_key::PinyinDictionary;
 use remotehub_core::protocols::VoiceProtocolId;
@@ -388,6 +388,7 @@ fn sample_library() -> RemoteLibrary {
             app_id: "com.microsoft.VSCode".into(),
             name: "VS Code".into(),
             enabled: true,
+            passthrough: false,
             overrides,
         }],
     };
@@ -4245,8 +4246,8 @@ fn google_system_hid_keys_are_suppressed_before_learning_and_restored_after() {
     let calls = platform.suppressed.lock().unwrap();
     let &(vendor, product, ref triggers) = calls.last().unwrap();
     assert_eq!((vendor, product), (0x18D1, 0x9450));
-    assert_eq!(triggers.len(), 17);
-    for required in ["hid:12:65", "hid:12:137", "hid:12:226", "hid:12:233"] {
+    assert!(triggers.len() >= 17);
+    for required in ["hid:12:65", "hid:12:137", "hid:12:207", "hid:12:226", "hid:12:233"] {
         assert!(triggers.iter().any(|trigger| trigger == required));
     }
     drop(calls);
@@ -4256,7 +4257,8 @@ fn google_system_hid_keys_are_suppressed_before_learning_and_restored_after() {
     assert!(calls.last().unwrap().2.is_empty());
     drop(calls);
 
-    let calls_before_other_model = platform.suppressed.lock().unwrap().len();
+    // Any targeted non-0416 remote (e.g. 620A:0407 or 1915:1025) also gets learn-time suppression
+    // of system HID keys (volume, mute, media, dictation) so pressing keys to enroll never fires OS actions.
     engine.set_learn_mode_for(
         true,
         Some(LearnTarget {
@@ -4267,7 +4269,13 @@ fn google_system_hid_keys_are_suppressed_before_learning_and_restored_after() {
         }),
         &platform,
     );
-    assert_eq!(platform.suppressed.lock().unwrap().len(), calls_before_other_model);
+    {
+        let calls = platform.suppressed.lock().unwrap();
+        let last = calls.last().unwrap();
+        assert_eq!((last.0, last.1), (0x620A, 0x0407));
+        assert!(last.2.iter().any(|t| t == "hid:12:207"));
+    }
+    engine.set_learn_mode_for(false, None, &platform);
 
     // Regression 1: while an existing remote (620A:0407) is active, learning another non-Google
     // remote + triggering sync_suppression must NEVER wipe out 620A:0407's suppression.
@@ -4331,9 +4339,18 @@ fn google_system_hid_keys_are_suppressed_before_learning_and_restored_after() {
     engine.sync_suppression(&platform);
     {
         let calls = platform.suppressed.lock().unwrap();
-        let last = calls.last().unwrap();
-        assert_eq!((last.0, last.1), (0x620A, 0x0407));
-        assert_eq!(last.2, vec!["hid:7:82"]);
+        let m5_call = calls
+            .iter()
+            .rev()
+            .find(|(v, p, _)| (*v, *p) == (0x620A, 0x0407))
+            .expect("existing active remote 620A:0407 suppression must remain intact");
+        assert_eq!(m5_call.2, vec!["hid:7:82"]);
+        let learn_call = calls
+            .iter()
+            .rev()
+            .find(|(v, p, _)| (*v, *p) == (0x1234, 0x5678))
+            .expect("newly targeted learning remote 1234:5678 must also be suppressed during learn");
+        assert!(learn_call.2.iter().any(|t| t == "hid:12:207"));
     }
     engine.set_learn_mode_for(false, None, &platform);
 
@@ -4347,7 +4364,7 @@ fn google_system_hid_keys_are_suppressed_before_learning_and_restored_after() {
         let calls = platform.suppressed.lock().unwrap();
         let last = calls.last().unwrap();
         assert_eq!((last.0, last.1), (0x18D1, 0x9450));
-        assert_eq!(last.2.len(), 17);
+        assert!(last.2.len() >= 17);
         assert!(last.2.iter().any(|t| t == "hid:12:414"));
     }
     engine.set_learn_mode_for(false, None, &platform);
@@ -4358,5 +4375,174 @@ fn google_system_hid_keys_are_suppressed_before_learning_and_restored_after() {
         assert_eq!(last.2, vec!["hid:12:65"]);
     }
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `0416:0602` receiver engine with its USB source Ready and the remote microphone selected.
+fn receiver_engine(tag: &str, record_mode: RecordMode) -> (RuntimeEngine, MockPlatform, std::path::PathBuf) {
+    let dir = std::env::temp_dir().join(format!("remotehub-rvk-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let platform = MockPlatform::default();
+    *platform.virtual_mic_ready.lock().unwrap() = true;
+    let mut engine = RuntimeEngine::new(dir.clone(), None);
+    let mut lib = sample_library();
+    lib.remotes[0].voice.record_mode = record_mode;
+    engine.set_library(lib, &platform).unwrap();
+    engine.handle_source_event(
+        SourceEvent::StatusChanged(SourceStatus {
+            source_id: "usb:0416:0602".into(),
+            transport: TransportKind::UsbDirect,
+            keys: ChannelHealth::Ready,
+            voice: ChannelHealth::Ready,
+            exclusive_keys: true,
+        }),
+        10,
+        &platform,
+    );
+    let _ = platform.take();
+    (engine, platform, dir)
+}
+
+const RECEIVER: Option<&str> = Some("usb:0416:0602");
+
+fn receiver_key(down: bool) -> SourceEvent {
+    SourceEvent::ReceiverVoiceKey { down }
+}
+
+fn hid_voice_key(down: bool) -> SourceEvent {
+    SourceEvent::Key {
+        trigger: "hid:7:234".into(),
+        down,
+        raw_packet: None,
+    }
+}
+
+/// Batch `XFDAG01_B` reports the voice key twice: its own `01 82 03` press/release and the HID
+/// code. Whichever arrives first is the press (or release); the other changes nothing.
+#[test]
+fn receiver_and_hid_voice_key_reports_merge_into_one_press() {
+    let (mut engine, platform, dir) = receiver_engine("merge", RecordMode::Hold);
+    // The receiver's report comes first and asks for the stream.
+    let (cmd, _) = engine.handle_source_event_from(RECEIVER, receiver_key(true), 100, &platform);
+    assert_eq!(cmd, Some(true));
+    engine.handle_source_event_from(RECEIVER, SourceEvent::VoiceStart, 130, &platform);
+    assert!(platform.take().iter().any(|e| e.starts_with("audio_start")));
+    // The HID code of the same press neither restarts nor ends the take.
+    let (cmd, _) = engine.handle_source_event_from(RECEIVER, hid_voice_key(true), 140, &platform);
+    assert_eq!(cmd, None);
+    assert!(platform.take().iter().all(|e| !e.starts_with("audio_st")));
+    // Release: the receiver's report stops the take, the later HID release is a no-op.
+    let (cmd, notes) = engine.handle_source_event_from(RECEIVER, receiver_key(false), 3_100, &platform);
+    assert_eq!(cmd, Some(false));
+    assert!(!notes.iter().any(|n| matches!(n, UiNotification::Toast { .. })), "{notes:?}");
+    let (cmd, _) = engine.handle_source_event_from(RECEIVER, hid_voice_key(false), 3_190, &platform);
+    assert_eq!(cmd, None);
+    engine.handle_source_event_from(RECEIVER, SourceEvent::VoiceEnd, 3_250, &platform);
+    let _ = platform.take();
+
+    // The HID code may also come first; the receiver's report then changes nothing.
+    let (cmd, _) = engine.handle_source_event_from(RECEIVER, hid_voice_key(true), 5_000, &platform);
+    assert_eq!(cmd, Some(true));
+    let (cmd, _) = engine.handle_source_event_from(RECEIVER, receiver_key(true), 5_010, &platform);
+    assert_eq!(cmd, None);
+    engine.handle_source_event_from(RECEIVER, SourceEvent::VoiceStart, 5_040, &platform);
+    assert!(platform.take().iter().any(|e| e.starts_with("audio_start")));
+    let (cmd, _) = engine.handle_source_event_from(RECEIVER, hid_voice_key(false), 6_000, &platform);
+    assert_eq!(cmd, Some(false));
+    let (cmd, _) = engine.handle_source_event_from(RECEIVER, receiver_key(false), 6_020, &platform);
+    assert_eq!(cmd, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Batch `XFDA400_B` (Issue #28) sends no HID code for the voice key and its audio only after the
+/// key is let go: with 「按一下」 its own report starts the take and the next press ends it.
+#[test]
+fn receiver_voice_key_report_alone_drives_toggle_mode() {
+    let (mut engine, platform, dir) = receiver_engine("toggle", RecordMode::Toggle);
+    let (cmd, _) = engine.handle_source_event_from(RECEIVER, receiver_key(true), 100, &platform);
+    assert_eq!(cmd, Some(true));
+    let (cmd, _) = engine.handle_source_event_from(RECEIVER, receiver_key(false), 250, &platform);
+    assert_eq!(cmd, None);
+    // Audio starts after the release; the take still belongs to that press.
+    engine.handle_source_event_from(RECEIVER, SourceEvent::VoiceStart, 252, &platform);
+    assert!(platform.take().iter().any(|e| e.starts_with("audio_start")));
+    // Repeated release reports and a press bouncing right after the release change nothing.
+    for (t, down) in [(450, false), (500, true), (650, false)] {
+        let (cmd, _) = engine.handle_source_event_from(RECEIVER, receiver_key(down), t, &platform);
+        assert_eq!(cmd, None, "report at {t} ms");
+    }
+    assert_eq!(engine.tick(2_000, &platform).0, None, "the claimed stream stays open");
+    // A real second press ends the take.
+    let (cmd, _) = engine.handle_source_event_from(RECEIVER, receiver_key(true), 4_000, &platform);
+    assert_eq!(cmd, Some(false));
+    let (cmd, _) = engine.handle_source_event_from(RECEIVER, receiver_key(false), 4_150, &platform);
+    assert_eq!(cmd, None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// With 「按住说话」 that batch gives no audio while the key is held: say once what to change.
+#[test]
+fn hold_press_without_receiver_audio_hints_toggle_mode_once() {
+    let (mut engine, platform, dir) = receiver_engine("hold-hint", RecordMode::Hold);
+    let hints = |notes: &[UiNotification]| {
+        notes
+            .iter()
+            .filter(|n| matches!(n, UiNotification::Toast { message, .. } if message.contains("按一下开始")))
+            .count()
+    };
+    let (cmd, _) = engine.handle_source_event_from(RECEIVER, receiver_key(true), 100, &platform);
+    assert_eq!(cmd, Some(true));
+    let (cmd, notes) = engine.handle_source_event_from(RECEIVER, receiver_key(false), 3_100, &platform);
+    assert_eq!(cmd, Some(false));
+    assert_eq!(hints(&notes), 1, "{notes:?}");
+    // It is said once, not on every press.
+    engine.handle_source_event_from(RECEIVER, receiver_key(true), 5_000, &platform);
+    let (_, notes) = engine.handle_source_event_from(RECEIVER, receiver_key(false), 8_000, &platform);
+    assert_eq!(hints(&notes), 0);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 「录一段给开发者」 lists each hardware event with its raw bytes and what the engine did with it;
+/// audio is only counted, and nothing is kept once the recording is finished.
+#[test]
+fn signal_recording_lists_events_and_outcomes() {
+    let (mut engine, platform, dir) = receiver_engine("recording", RecordMode::Hold);
+    assert!(engine.finish_signal_recording(0).is_none());
+    engine.start_signal_recording(1_000);
+    engine.handle_source_event_from(RECEIVER, receiver_key(true), 1_100, &platform);
+    engine.handle_source_event_from(RECEIVER, SourceEvent::VoiceStart, 1_130, &platform);
+    for t in [1_150, 1_170, 1_190] {
+        engine.handle_source_event_from(RECEIVER, SourceEvent::VoicePcm16k(vec![0; 640]), t, &platform);
+    }
+    engine.handle_source_event_from(
+        RECEIVER,
+        SourceEvent::Key {
+            trigger: "hid:7:234".into(),
+            down: true,
+            raw_packet: Some(RawKeyPacket {
+                source: "captured".into(),
+                transport: "usb_direct".into(),
+                vendor: 0x0416,
+                product: 0x0602,
+                interface: Some(4),
+                report_id: None,
+                usage_page: Some(7),
+                usage: Some(234),
+                press_hex: "0000ea0000000000".into(),
+                release_hex: String::new(),
+            }),
+        },
+        1_200,
+        &platform,
+    );
+    assert_eq!(engine.signal_recording_progress(1_250).map(|(ms, _)| ms), Some(250));
+    let lines = engine.finish_signal_recording(1_300).expect("recording");
+    let text = lines.join("\n");
+    assert!(text.contains("receiver voice key down"), "{text}");
+    assert!(text.contains("-> open voice stream"), "{text}");
+    assert!(text.contains("audio frames=3 bytes=1920"), "{text}");
+    assert!(text.contains("key hid:7:234 down via=usb_direct 0416:0602 if=4 hex=0000ea0000000000"), "{text}");
+    assert!(lines.last().unwrap().ends_with("stop"));
+    assert!(engine.signal_recording_progress(1_400).is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }

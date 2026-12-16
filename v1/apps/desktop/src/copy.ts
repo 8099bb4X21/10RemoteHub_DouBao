@@ -99,8 +99,8 @@ export const VOICE_SOURCE_OPTIONS = [
     get title() { return tr("用遥控器麦克风", "Remote Microphone"); },
     get subtitle() {
       return tr(
-        "按住遥控器语音键对着遥控器说话，声音自动送入语音输入法",
-        "Hold the remote voice key and speak into the remote; audio routes automatically into your speech input app"
+        "按遥控器语音键对着遥控器说话，声音自动送入语音输入法",
+        "Press the remote voice key and speak into the remote; audio routes automatically into your speech input app"
       );
     },
   },
@@ -122,12 +122,23 @@ export const VOICE_ALIGNMENT_COPY = {
     );
   },
   get modeLabel() { return tr("语音软件的触发方式", "Speech App Trigger Mode"); },
-  get modeDesc() { return tr("与你在语音软件设置里的按法保持一致即可。", "Match the trigger mode configured in your speech app."); },
+  get modeDesc() {
+    return tr(
+      "告诉 10RemoteHub 你的语音软件需要怎么按快捷键（不会改动语音软件里的设置；两边按法可独立，例如遥控器按一下切换、电脑后台替你按住快捷键）。",
+      "Tell 10RemoteHub how your speech app expects its shortcut to be pressed (this does not change your speech app; both sides are independent — e.g. tap the remote while PC holds the hotkey)."
+    );
+  },
   get checkHeading() { return tr("去语音软件里核对这两项", "Verify these two settings in your speech app"); },
   get winDoubaoNote() {
     return tr(
-      "Windows 提示：Windows 版豆包会拦截模拟快捷键导致无法唤起，建议使用微信输入法、讯飞输入法或系统听写。",
-      "Windows note: Doubao on Windows blocks simulated hotkeys; we recommend WeType, iFlytek, or Windows Voice Typing."
+      "Windows 提示：虚拟键盘驱动当前未运行，已临时退回系统普通发键（部分语音输入法如豆包右 Alt 或管理员窗口可能无法接收快捷键）；点右侧可一键修复（免重启）。",
+      "Windows note: Virtual Keyboard Driver is not running and has fallen back to standard key simulation (some speech apps such as Doubao Right Alt or elevated windows may reject simulated keys); click Repair on the right (no reboot required)."
+    );
+  },
+  get winDoubaoReadyNote() {
+    return tr(
+      "虚拟键盘驱动已就绪：全部语音输入法（微信、讯飞、豆包右 Alt、系统听写）与管理员权限窗口均按真实硬件键盘统一触发。",
+      "Virtual Keyboard Driver active: all speech apps (WeType, iFlytek, Doubao Right Alt, Windows Voice Typing) and elevated windows receive hardware-level keystrokes."
     );
   },
 };

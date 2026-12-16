@@ -203,6 +203,20 @@ mod native {
     }
 
     pub fn send_keys(keys: &[String], down: bool) -> Result<(), String> {
+        let touches_alt = keys.iter().any(|k| matches!(k.as_str(), "alt" | "ralt"));
+        if let Some(res) = crate::winuhid::try_send_keys(keys, down) {
+            if res.is_ok() {
+                if touches_alt {
+                    ALT_HELD.store(down, Ordering::SeqCst);
+                    if down {
+                        if let Ok(mut guard) = LAST_ALT_DOWN.lock() {
+                            *guard = Some(Instant::now());
+                        }
+                    }
+                }
+                return Ok(());
+            }
+        }
         let mut batch = Vec::with_capacity(keys.len());
         let mut tracked: Vec<((u16, bool), bool)> = Vec::with_capacity(keys.len());
         let ordered: Vec<&String> = if down {
@@ -210,7 +224,6 @@ mod native {
         } else {
             keys.iter().rev().collect()
         };
-        let touches_alt = ordered.iter().any(|k| matches!(k.as_str(), "alt" | "ralt"));
         for k in ordered {
             let (vk, ext) = win_vk_code(k).ok_or_else(|| format!("Windows 不支持此按键：{k}"))?;
             batch.push(key_input(vk, ext, down));
@@ -235,10 +248,6 @@ mod native {
     }
 
     pub fn tap_keys(keys: &[String]) -> Result<(), String> {
-        let mut parsed = Vec::with_capacity(keys.len());
-        for k in keys {
-            parsed.push(win_vk_code(k).ok_or_else(|| format!("Windows 不支持此按键：{k}"))?);
-        }
         if ALT_HELD.load(Ordering::SeqCst) {
             if let Ok(guard) = LAST_ALT_DOWN.lock() {
                 if let Some(at) = *guard {
@@ -249,6 +258,17 @@ mod native {
                     }
                 }
             }
+        }
+        if let Some(res) = crate::winuhid::try_tap_keys(keys) {
+            if res.is_ok() {
+                return Ok(());
+            }
+        }
+        let mut parsed = Vec::with_capacity(keys.len());
+        for k in keys {
+            parsed.push(win_vk_code(k).ok_or_else(|| format!("Windows 不支持此按键：{k}"))?);
+        }
+        if ALT_HELD.load(Ordering::SeqCst) {
             let downs: Vec<INPUT> = parsed
                 .iter()
                 .map(|&(vk, ext)| key_input(vk, ext, true))

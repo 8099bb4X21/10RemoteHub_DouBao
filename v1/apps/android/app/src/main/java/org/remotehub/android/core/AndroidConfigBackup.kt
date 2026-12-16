@@ -527,6 +527,7 @@ object AndroidConfigBackup {
             "packageName" to layer.packageName,
             "appName" to layer.appName,
             "enabled" to layer.enabled,
+            "passthrough" to layer.passthrough,
             "overrides" to ovMap,
         )
     }
@@ -576,6 +577,7 @@ object AndroidConfigBackup {
                 packageName = lo.str("packageName").trim(),
                 appName = lo.str("appName").trim(),
                 enabled = lo.boolVal("enabled", true),
+                passthrough = lo.boolVal("passthrough", false),
                 overrides = ovMap,
             )
         }

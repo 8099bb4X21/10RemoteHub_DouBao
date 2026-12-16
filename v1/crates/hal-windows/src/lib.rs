@@ -12,6 +12,7 @@ pub mod win_chat_focus;
 pub mod win_hid_live;
 pub mod win_keys;
 pub mod win_uia;
+pub mod winuhid;
 pub mod winusb_ops;
 
 pub use raw_input::{
@@ -35,20 +36,33 @@ pub use keytap::{
     EtwKeys, EtwKeysEvent, EtwKeysHandle, install_keytap, keytap_state, run_keytap_service,
     uninstall_keytap,
 };
-pub use win_backend::{WinPlatformBackend, has_bt_hci_compatible_id};
+pub use win_backend::{
+    WinPlatformBackend, has_bt_hci_compatible_id, has_usb_audio_compatible_id,
+};
 #[cfg(target_os = "windows")]
 pub use win_backend::{
-    LiveWindowsDriverBackend, is_usb_bt_hci_instance, list_present_usb_instances,
-    list_present_usb_instances_checked, run_elevated_helper, usb_device_driver_state,
-    usb_receiver_0416_state,
+    LiveWindowsDriverBackend, is_usb_audio_instance, is_usb_bt_hci_instance,
+    list_present_usb_instances, list_present_usb_instances_checked, run_elevated_helper,
+    usb_device_driver_state, usb_receiver_0416_state,
 };
 pub use win_hid_live::{
     WinLearnFilter, WinRawInputReader, enumerate_win_hid_devices, has_other_keyboard_device,
 };
 pub use win_keys::{win_media_vk, win_vk_code};
+pub use winuhid::{
+    BOOT_KEYBOARD_REPORT_DESCRIPTOR, HidKeyToken, HidKeyboardState, WINUHID_DRIVER_FILES,
+    WINUHID_SERVICE_NAME, WINUHID_VIRTUAL_PID, WINUHID_VIRTUAL_VID, WinUHidState,
+    has_complete_driver_package, key_name_to_hid_keyboard,
+};
+#[cfg(target_os = "windows")]
+pub use winuhid::{
+    default_bundled_winuhid_dir, install_winuhid, invalidate_client_cache, run_winuhid_service,
+    try_release_all_keys, try_send_keys, try_tap_keys, uninstall_winuhid, winuhid_state,
+};
 pub use winusb_ops::{
     LEGACY_SHARED_INTERFACE_GUID, MANAGED_REGISTRY_TAG, TakeoverOutcome, WinUsbBackend,
-    WinUsbError, evaluate_0416_windows_health, interface_guid_for, restore_all_managed, restore_all_managed_checked,
+    WinUsbError, evaluate_0416_windows_health, interface_guid_for, is_0416_taken_over_with,
+    is_0416_takeover_interface, restore_all_managed, restore_all_managed_checked,
     takeover_interface,
 };
 
@@ -193,6 +207,20 @@ mod tests {
         // Remote press recorded as is_remote = true -> decide returns Some(true)
         sup.record_raw_keyboard(200, 0x1C, false, true, true);
         assert_eq!(sup.decide_from_recorded(205, wk, down), Some(true));
+        // Matching UP recorded -> swallowed because its DOWN was swallowed
+        sup.record_raw_keyboard(260, 0x1C, false, false, true);
+        assert_eq!(sup.decide_from_recorded(265, wk, false), Some(true));
+
+        // Real Windows 11 order: WH_KEYBOARD_LL runs BEFORE WM_INPUT!
+        // 1) Hook sees DOWN before WM_INPUT -> fails open (None) so WM_INPUT(DOWN) arrives
+        assert_eq!(sup.decide_from_recorded(400, wk, true), None);
+        sup.record_raw_keyboard(402, 0x1C, false, true, true);
+        // 2) Hook sees UP before WM_INPUT(UP) -> MUST NOT swallow UP (would kill WM_INPUT(UP)
+        //    and leave the key stuck down in Windows and wedged in remote_held!)
+        assert_eq!(sup.decide_from_recorded(500, wk, false), None);
+        sup.record_raw_keyboard(502, 0x1C, false, false, true);
+        // 3) Next press also stays alive (not permanently wedged!)
+        assert_eq!(sup.decide_from_recorded(600, wk, true), None);
 
         // VB-CABLE naming matcher & default audio hijack guard
         assert!(is_cable_render_name("CABLE Input (VB-Audio Virtual Cable)"));

@@ -18,6 +18,22 @@
 ;   On an upgrade (a newer installer runs this uninstaller in place) takeovers and the 补键组件
 ;   are kept; the 补键组件 is only stopped and NSIS_HOOK_POSTINSTALL starts it again.
 
+!macro NSIS_HOOK_PREINSTALL
+  ; Stop running helper services BEFORE copying files so same-version reinstalls or upgrades
+  ; from older builds never hit a file-in-use error on 10RemoteHubDriverService.exe.
+  DetailPrint "正在停止旧版后台服务以准备更新文件..."
+  nsExec::ExecToLog 'sc.exe stop 10RemoteHubWinUHid'
+  Pop $0
+  nsExec::ExecToLog 'sc.exe stop 10RemoteHubKeyTap'
+  Pop $0
+  nsExec::ExecToLog 'sc.exe stop 10RemoteHubDriverService'
+  Pop $0
+  Sleep 1200
+  nsExec::ExecToLog 'taskkill.exe /F /IM 10RemoteHubDriverService.exe'
+  Pop $0
+  Sleep 300
+!macroend
+
 !macro NSIS_HOOK_POSTINSTALL
   DetailPrint "正在设置 Windows 防火墙：允许微信扫码遥控通过局域网连接 10RemoteHub..."
   nsExec::ExecToLog 'netsh advfirewall firewall delete rule name="10RemoteHub"'
@@ -72,15 +88,36 @@
     IntCmp $0 0 _rh_keytap_ok _rh_keytap_check_restart _rh_keytap_check_restart
     _rh_keytap_ok:
       DetailPrint "补键组件已就绪。"
-      Goto _rh_skip_postinstall_helpers
+      Goto _rh_after_keytap
     _rh_keytap_check_restart:
       IntCmp $0 3 0 _rh_keytap_fail _rh_keytap_fail
       ; BthPort reads its logging settings only when it loads: the finish page offers a restart.
       DetailPrint "补键组件已装好，重启电脑一次后生效（请用「重启」，关机再开机不算；其他功能现在就能用）。"
       SetRebootFlag true
-      Goto _rh_skip_postinstall_helpers
+      Goto _rh_after_keytap
     _rh_keytap_fail:
       DetailPrint "补键组件暂未完成（代码 $0），可在应用「通用设置」中一键补装。"
+    _rh_after_keytap:
+    ; 虚拟键盘驱动 (WinUHid, MIT): installed globally during setup so every voice IME
+    ; (WeType, iFlytek, Doubao, Windows dictation) and elevated window works out of the box.
+    IfFileExists "$INSTDIR\winuhid\WinUHidDriver.inf" 0 _rh_check_existing_winuhid
+      DetailPrint "正在准备虚拟键盘驱动（支持所有语音输入法快捷键与硬件级发键，免重启）..."
+      nsExec::ExecToLog '"$INSTDIR\10RemoteHubDriverService.exe" --install-winuhid --best-effort'
+      Pop $0
+      IntCmp $0 0 _rh_winuhid_ok _rh_winuhid_fail _rh_winuhid_fail
+      _rh_winuhid_ok:
+        DetailPrint "虚拟键盘驱动已就绪。"
+        Goto _rh_skip_postinstall_helpers
+      _rh_winuhid_fail:
+        DetailPrint "虚拟键盘驱动暂未完成（代码 $0），将自动使用系统默认发键，也可在应用「通用设置」中一键补装。"
+        Goto _rh_skip_postinstall_helpers
+    _rh_check_existing_winuhid:
+      nsExec::ExecToLog 'sc.exe query 10RemoteHubWinUHid'
+      Pop $0
+      StrCmp $0 "0" 0 _rh_skip_postinstall_helpers
+        DetailPrint "正在重启已安装的虚拟键盘驱动服务..."
+        nsExec::ExecToLog 'sc.exe start 10RemoteHubWinUHid'
+        Pop $0
   _rh_skip_postinstall_helpers:
 !macroend
 
@@ -100,6 +137,9 @@
     ; 补键组件: stop and remove the key-recovery service and its BthPort settings.
     nsExec::ExecToLog '"$INSTDIR\10RemoteHubDriverService.exe" --uninstall-keytap --best-effort'
     Pop $0
+    ; Optional WinUHid virtual keyboard: stop/delete service & remove Root\WinUHid if installed.
+    nsExec::ExecToLog '"$INSTDIR\10RemoteHubDriverService.exe" --uninstall-winuhid --best-effort'
+    Pop $0
     nsExec::ExecToLog '"$INSTDIR\10RemoteHubDriverService.exe" --uninstall-restore --all-managed --best-effort'
     Pop $0
     IntCmp $0 0 _rh_uninstall_restore_ok _rh_uninstall_restore_fail _rh_uninstall_restore_fail
@@ -112,11 +152,13 @@
       MessageBox MB_OK|MB_ICONEXCLAMATION "部分受管 USB 接收器驱动未能自动恢复（代码 $0）。$\r$\n请插上接收器，在 Windows 设备管理器中卸载对应 USB 设备后重新插拔；或重新安装 10RemoteHub，在「通用设置」里把接收器切到「不接管」后再卸载。"
       Goto _rh_skip_preuninstall_restore
     _rh_upgrade_keep_devices:
-      ; Only stop the 补键组件 so the new files can replace the helper it runs from;
-      ; NSIS_HOOK_POSTINSTALL starts it again.
+      ; Only stop helper services so the new files can replace the helper they run from;
+      ; NSIS_HOOK_POSTINSTALL starts them again.
       nsExec::ExecToLog 'sc.exe stop 10RemoteHubKeyTap'
       Pop $0
+      nsExec::ExecToLog 'sc.exe stop 10RemoteHubWinUHid'
+      Pop $0
       Sleep 1500
-      DetailPrint "升级安装：保留接收器、蓝牙棒的接管状态和补键组件。"
+      DetailPrint "升级安装：保留接收器、蓝牙棒的接管状态、补键组件和驱动级虚拟键盘。"
   _rh_skip_preuninstall_restore:
 !macroend

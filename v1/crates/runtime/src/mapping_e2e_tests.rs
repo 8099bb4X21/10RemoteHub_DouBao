@@ -419,6 +419,7 @@ fn home_mapping_resolves_foreground_layer_for_each_gesture() {
                 app_id: app_id.into(),
                 name: "测试覆盖".into(),
                 enabled: true,
+                passthrough: false,
                 overrides: BTreeMap::from([(
                     "test".into(),
                     BTreeMap::from([(slot, text("LAYER"))]),

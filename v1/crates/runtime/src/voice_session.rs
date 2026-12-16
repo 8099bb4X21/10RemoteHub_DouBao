@@ -256,6 +256,9 @@ impl PcmTakeAccumulator {
 
 pub struct VoiceSession {
     owner: Option<VoiceOwner>,
+    /// True when the active `RemoteMic` take uses the remote's own standard USB Audio Class
+    /// microphone (temporarily switching default input without virtual mic PCM playback).
+    usb_mic_session: bool,
     started_at_ms: u64,
     pending_remote_start_until_ms: Option<u64>,
     pending_remote_source: Option<String>,
@@ -294,6 +297,7 @@ impl VoiceSession {
     pub fn new() -> Self {
         Self {
             owner: None,
+            usb_mic_session: false,
             started_at_ms: 0,
             pending_remote_start_until_ms: None,
             pending_remote_source: None,
@@ -314,6 +318,12 @@ impl VoiceSession {
             fed_ms: 0,
             drain_until_ms: None,
         }
+    }
+
+    /// True when the active voice session routes directly through an OS standard USB mic
+    /// (audio bypasses 10RemoteHub, so no PCM level meter samples exist).
+    pub fn is_usb_mic_session(&self) -> bool {
+        self.usb_mic_session
     }
 
     pub fn last_take_stats(&self) -> Option<PcmTakeSummary> {
@@ -498,6 +508,108 @@ impl VoiceSession {
 
     pub fn owner(&self) -> Option<VoiceOwner> {
         self.owner
+    }
+
+    /// Handle physical voice key for a remote exposing a standard USB Audio Class microphone
+    /// (`VoiceProtocolId::UsbAudioMic`, e.g. `1915:1025`). Needs no private codec or virtual mic:
+    /// switches system default input to that USB mic (when `input_routing == Auto`), triggers the
+    /// speech app hotkey, and restores the original default microphone on stop/cancel/timeout.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_usb_audio_mic_voice_key(
+        &mut self,
+        down: bool,
+        vendor: u16,
+        product: u16,
+        cfg: &VoiceConfig,
+        focus_before_voice: Option<(Option<&str>, Option<&UiElementSpec>)>,
+        now_ms: u64,
+        platform: &dyn PlatformBackend,
+    ) -> Vec<VoiceEvent> {
+        let mut events = Vec::new();
+        if cfg.mic_source == MicSource::Disabled {
+            return events;
+        }
+        let want_start = match cfg.record_mode {
+            RecordMode::Hold => down,
+            RecordMode::Toggle => {
+                if !down {
+                    return events;
+                }
+                self.toggled_on = !self.toggled_on;
+                self.toggled_on
+            }
+        };
+        if want_start {
+            self.suppressed_stale_source = None;
+            if self.drain_until_ms.is_some() {
+                self.stop_session(platform, &mut events);
+            }
+            if self.owner.is_some() {
+                return events;
+            }
+            if let Some((app_opt, spec_opt)) = focus_before_voice {
+                platform.chat_focus_for_voice(app_opt, spec_opt);
+            }
+            let switch_default_input = cfg.input_routing != InputRouting::Fixed;
+            if let Err(msg) = platform.audio_start_usb_mic(vendor, product, switch_default_input) {
+                self.toggled_on = false;
+                events.push(VoiceEvent::Error {
+                    reason: ErrorReason::CollectorNotReady,
+                    message: msg,
+                });
+                return events;
+            }
+            self.owner = Some(VoiceOwner::RemoteMic);
+            self.usb_mic_session = true;
+            self.started_at_ms = now_ms;
+            self.active_trigger_keys = cfg.trigger_keys.clone();
+            self.active_trigger_mode = cfg.trigger_mode;
+            self.active_gain_db = 0.0;
+            self.pending_trigger_at_ms = None;
+            self.lead_until_ms = None;
+            self.awaiting_listener = false;
+            self.lead_buf.clear();
+            self.drain_until_ms = None;
+
+            let trigger_delay = if cfg.trigger_mode != TriggerMode::Manual {
+                platform.audio_post_switch_trigger_delay_ms()
+            } else {
+                0
+            };
+            if trigger_delay > 0 {
+                self.recognition_started = false;
+                self.pending_trigger_at_ms = Some(now_ms + trigger_delay);
+            } else {
+                let trigger_res = match cfg.trigger_mode {
+                    TriggerMode::Hold => platform.send_keys(&cfg.trigger_keys, true),
+                    TriggerMode::Toggle => platform.tap_keys(&cfg.trigger_keys),
+                    TriggerMode::Manual => Ok(()),
+                };
+                if let Err(err) = trigger_res {
+                    let mut msg = format!("无法触发语音输入法快捷键：{err}");
+                    if let Err(restore_err) = platform.audio_stop_checked() {
+                        msg.push_str(&format!("；同时还原默认麦克风失败：{restore_err}"));
+                    }
+                    self.owner = None;
+                    self.usb_mic_session = false;
+                    self.toggled_on = false;
+                    events.push(VoiceEvent::Error {
+                        reason: ErrorReason::PermissionMissing,
+                        message: msg,
+                    });
+                    return events;
+                }
+                self.recognition_started = cfg.trigger_mode != TriggerMode::Manual;
+            }
+            events.push(VoiceEvent::Started {
+                owner: VoiceOwner::RemoteMic,
+            });
+            events
+        } else {
+            self.toggled_on = false;
+            self.stop_session(platform, &mut events);
+            events
+        }
     }
 
     /// Handle physical voice key edge according to `VoiceConfig` (`mic_source` & `record_mode`).
@@ -853,9 +965,48 @@ impl VoiceSession {
         self.playback_start_ms = None;
         self.fed_ms = 0;
         self.drain_until_ms = None;
+        let is_usb_mic = self.usb_mic_session;
+        self.usb_mic_session = false;
         let Some(owner) = self.owner.take() else {
             return;
         };
+        let release_trigger = |started: &mut bool,
+                               mode: TriggerMode,
+                               keys: &[String],
+                               events: &mut Vec<VoiceEvent>| {
+            if *started {
+                let res = match mode {
+                    TriggerMode::Hold => platform.send_keys(keys, false),
+                    TriggerMode::Toggle => platform.tap_keys(keys),
+                    TriggerMode::Manual => Ok(()),
+                };
+                if let Err(err) = res {
+                    events.push(VoiceEvent::Error {
+                        reason: ErrorReason::PermissionMissing,
+                        message: format!("释放语音快捷键失败：{err}"),
+                    });
+                }
+                *started = false;
+            }
+        };
+        if is_usb_mic {
+            // Release recognition hotkey BEFORE restoring default mic so the IME finishes cleanly
+            // without observing a mid-ending audio route change.
+            release_trigger(
+                &mut self.recognition_started,
+                self.active_trigger_mode,
+                &self.active_trigger_keys,
+                events,
+            );
+            if let Err(restore_err) = platform.audio_stop_checked() {
+                events.push(VoiceEvent::Error {
+                    reason: ErrorReason::VirtualMicMissing,
+                    message: restore_err,
+                });
+            }
+            events.push(VoiceEvent::Stopped);
+            return;
+        }
         if owner == VoiceOwner::RemoteMic {
             self.last_take_stats = std::mem::take(&mut self.pcm_stats).finish();
             if let Err(restore_err) = platform.audio_stop_checked() {
@@ -865,20 +1016,12 @@ impl VoiceSession {
                 });
             }
         }
-        if self.recognition_started {
-            let res = match self.active_trigger_mode {
-                TriggerMode::Hold => platform.send_keys(&self.active_trigger_keys, false),
-                TriggerMode::Toggle => platform.tap_keys(&self.active_trigger_keys),
-                TriggerMode::Manual => Ok(()),
-            };
-            if let Err(err) = res {
-                events.push(VoiceEvent::Error {
-                    reason: ErrorReason::PermissionMissing,
-                    message: format!("释放语音快捷键失败：{err}"),
-                });
-            }
-            self.recognition_started = false;
-        }
+        release_trigger(
+            &mut self.recognition_started,
+            self.active_trigger_mode,
+            &self.active_trigger_keys,
+            events,
+        );
         events.push(VoiceEvent::Stopped);
     }
 }

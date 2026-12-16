@@ -130,6 +130,11 @@ pub enum VoiceProtocolId {
     /// mSBC over HID: control report 5, audio frames rotating over reports 6/7/8 (`2717:32B8`).
     #[serde(rename = "hid_msbc")]
     HidMsbc,
+    /// Standard USB Audio Class (UAC) microphone exposed natively by a 2.4G receiver (e.g.
+    /// `1915:1025`). Needs no private codec or virtual microphone: switches default input to the
+    /// remote's own USB mic while speaking and restores the user's original microphone afterwards.
+    #[serde(rename = "usb_audio_mic")]
+    UsbAudioMic,
 }
 
 impl VoiceProtocolId {
@@ -139,6 +144,7 @@ impl VoiceProtocolId {
             Self::Fiber0d => "fiber0d",
             Self::AtvVoice => "atv_voice",
             Self::HidMsbc => "hid_msbc",
+            Self::UsbAudioMic => "usb_audio_mic",
         }
     }
 
@@ -148,6 +154,7 @@ impl VoiceProtocolId {
             "fiber0d" => Some(Self::Fiber0d),
             "atv_voice" => Some(Self::AtvVoice),
             "hid_msbc" => Some(Self::HidMsbc),
+            "usb_audio_mic" => Some(Self::UsbAudioMic),
             _ => None,
         }
     }
@@ -171,6 +178,10 @@ pub struct ReportEvents {
     /// True when a rapid Hold re-press finalized a prior ending utterance before starting a new one,
     /// requiring callers to emit `VoiceEnd` immediately before `VoiceStart` to preserve utterance boundaries.
     pub voice_restarted: bool,
+    /// The receiver's own report of the voice key (`01 82 03`, byte 6: `1` press / `0` release),
+    /// `0416:0602` only. Some batches (`XFDA400_B`) send nothing else for the voice key; batches
+    /// that also send `hid:7:62` are merged into one press by the engine.
+    pub receiver_voice_key: Option<bool>,
     pub commands: Vec<Vec<u8>>,
     pub pcm_16k: Vec<u8>,
     pub dropped_frames: u32,
@@ -182,6 +193,7 @@ impl ReportEvents {
         self.keys.is_empty()
             && self.voice.is_none()
             && !self.voice_restarted
+            && self.receiver_voice_key.is_none()
             && self.commands.is_empty()
             && self.pcm_16k.is_empty()
             && self.dropped_frames == 0
@@ -649,6 +661,9 @@ impl Usb0416VoiceSession {
             data.len() >= 3 && data[0] == 0x01 && data[1] == 0x82 && (data[2] & 0x0F) == 0x03;
         if is_voice_key_pkt {
             let is_release = data.len() >= 7 && data[6] == 0;
+            if self.variant == Usb0416Variant::Pid0602 {
+                ev.receiver_voice_key = Some(!is_release);
+            }
             if is_release {
                 if self.variant == Usb0416Variant::Pid0601 {
                     // Always acknowledge `01 82 03` so `0416:0601` stops retransmitting.

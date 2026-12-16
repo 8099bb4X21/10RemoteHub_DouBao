@@ -188,6 +188,40 @@ pub fn restore_all_managed_checked(
     Ok(results)
 }
 
+/// True if `instance_id` is one of the Windows USB interfaces of a `0416:0602` / `0416:0601`
+/// receiver that must be bound to WinUSB:
+/// - `MI_01`: Consumer Control media/system keys (Home `hid:12:547`, Back, OK, Volume, Mute).
+///   Leaving `MI_01` on Windows `HidUsb` lets `AC Home` launch the default browser via shell
+///   `WM_APPCOMMAND` even when remapped (Issue #27).
+/// - `MI_03`: Vendor voice audio interface.
+/// - `MI_04`: Standard keyboard interface (arrows, digits, etc., Issue #25).
+/// `MI_00` and `MI_02` (mouse/placeholder) remain untouched.
+pub fn is_0416_takeover_interface(instance_id: &str) -> bool {
+    let up = instance_id.to_ascii_uppercase();
+    up.contains("MI_01") || up.contains("MI_03") || up.contains("MI_04")
+}
+
+/// Pure takeover completeness check for a `0416:0602` / `0416:0601` receiver on Windows:
+/// requires `MI_03` and `MI_04` on WinUSB, and also requires `MI_01` whenever the device exposes
+/// `MI_01` (so receivers taken over by <=1.1.2 with only `MI_03`+`MI_04` prompt to take over
+/// `MI_01` as well, preventing Home from launching the browser).
+pub fn is_0416_taken_over_with<F>(present: &[String], is_on_winusb_started: F) -> bool
+where
+    F: Fn(&str) -> bool,
+{
+    let has_mi = |mi: &str| {
+        present
+            .iter()
+            .any(|id| id.to_ascii_uppercase().contains(mi))
+    };
+    let on_winusb = |mi: &str| {
+        present
+            .iter()
+            .any(|id| id.to_ascii_uppercase().contains(mi) && is_on_winusb_started(id))
+    };
+    on_winusb("&MI_03") && on_winusb("&MI_04") && (!has_mi("&MI_01") || on_winusb("&MI_01"))
+}
+
 /// Build truthful decoupled `SourceStatus` for a Windows `0416:0602` receiver:
 /// - If `MI_04` is on WinUSB but collector hasn't opened it, keys are NEVER falsely reported Ready!
 /// - If `MI_03` voice failed while `MI_04` keys succeeded, keys stay Ready and voice shows Unavailable!
@@ -399,5 +433,44 @@ mod round1_windows_tests {
         assert!(takeover_interface(&mut b, "MI_04").is_err());
         assert!(b.managed, "unknown ownership from inventory error must preserve tag on Step 2 failure");
         assert!(restore_all_managed_checked(&mut b).is_err());
+    }
+
+    #[test]
+    fn receiver_0416_takeover_requires_mi01_mi03_mi04_when_mi01_present() {
+        assert!(is_0416_takeover_interface("USB\\VID_0416&PID_0602&MI_01\\7&1"));
+        assert!(is_0416_takeover_interface("USB\\VID_0416&PID_0602&MI_03\\7&3"));
+        assert!(is_0416_takeover_interface("USB\\VID_0416&PID_0602&MI_04\\7&4"));
+        assert!(!is_0416_takeover_interface("USB\\VID_0416&PID_0602&MI_00\\7&0"));
+        assert!(!is_0416_takeover_interface("USB\\VID_0416&PID_0602&MI_02\\7&2"));
+
+        let present_with_mi01 = vec![
+            "USB\\VID_0416&PID_0602&MI_00\\P0".to_string(),
+            "USB\\VID_0416&PID_0602&MI_01\\P1".to_string(),
+            "USB\\VID_0416&PID_0602&MI_02\\P2".to_string(),
+            "USB\\VID_0416&PID_0602&MI_03\\P3".to_string(),
+            "USB\\VID_0416&PID_0602&MI_04\\P4".to_string(),
+        ];
+
+        // Legacy <=1.1.2 state (only MI_03 + MI_04 on WinUSB, MI_01 still on HidUsb) -> NOT fully taken over
+        assert!(!is_0416_taken_over_with(&present_with_mi01, |id| {
+            id.contains("MI_03") || id.contains("MI_04")
+        }));
+
+        // All three (MI_01 + MI_03 + MI_04) on WinUSB -> taken over!
+        assert!(is_0416_taken_over_with(&present_with_mi01, |id| {
+            id.contains("MI_01") || id.contains("MI_03") || id.contains("MI_04")
+        }));
+
+        // Variant without MI_01 exposed at all still counts as taken over with MI_03 + MI_04
+        let present_without_mi01 = vec![
+            "USB\\VID_0416&PID_0602&MI_03\\P3".to_string(),
+            "USB\\VID_0416&PID_0602&MI_04\\P4".to_string(),
+        ];
+        assert!(is_0416_taken_over_with(&present_without_mi01, |id| {
+            id.contains("MI_03") || id.contains("MI_04")
+        }));
+        assert!(!is_0416_taken_over_with(&present_without_mi01, |id| {
+            id.contains("MI_03")
+        }));
     }
 }

@@ -264,7 +264,7 @@ export function Disclosure({
  * capture phase and stops the event, so a wizard or editor underneath does not also close on
  * the same key press.
  */
-function useTopEscape(onEscape: () => void, enabled = true) {
+export function useTopEscape(onEscape: () => void, enabled = true) {
   const ref = useRef(onEscape);
   ref.current = onEscape;
   useEffect(() => {

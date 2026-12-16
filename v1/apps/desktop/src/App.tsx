@@ -53,6 +53,10 @@ import {
   keyTopUpStatus,
   uninstallKeyTopUp,
   type KeyTopUpStatus,
+  installVirtualKeyboard,
+  uninstallVirtualKeyboard,
+  virtualKeyboardStatus,
+  type VirtualKeyboardStatus,
   recoverCorruptConfig,
   releaseWebviewMemory,
   saveLibrary,
@@ -93,6 +97,7 @@ import {
   evaluateOnboardingReadiness,
   OnboardingModal,
   isReceiverNeeded,
+  isTakeoverUsbPair,
   type VerifiedKeySignal,
 } from "./components/OnboardingModal";
 import {
@@ -110,6 +115,7 @@ import {
 } from "./components/Primitives";
 import { RemoteCanvas, resolveProfilePhotoSrc } from "./components/RemoteCanvas";
 import { formatChordReadable, ShortcutRecorder } from "./components/ShortcutRecorder";
+import { SignalRecordingModal } from "./components/SignalRecordingModal";
 import { UpdateModal } from "./components/UpdateModal";
 import {
   COMPATIBILITY_COPY,
@@ -138,6 +144,7 @@ import { releaseDelayMs } from "./learnPacing";
 import {
   actionText,
   buttonHasAnyAction,
+  cloneAppLayerOverrides,
   isButtonConfigurable,
   isMacPlatform,
   importWarningText,
@@ -145,6 +152,7 @@ import {
   isWinPlatform,
   keyLabel,
   pruneMouseShadowedOverrides,
+  holdVoiceKeyUnsupported,
   toggleLosesVoiceStart,
 } from "./presentation";
 import type {
@@ -202,7 +210,12 @@ function channelView(
   }
   return {
     tone: "neutral",
-    text: kind === "keys" ? STATUS_COPY.keysWaiting : STATUS_COPY.voiceComputerMode,
+    text:
+      kind === "keys"
+        ? STATUS_COPY.keysWaiting
+        : micSource === "remote"
+          ? STATUS_COPY.voiceUnavailable
+          : STATUS_COPY.voiceComputerMode,
     detail: "",
   };
 }
@@ -227,6 +240,8 @@ export default function App() {
   const [configLoadError, setConfigLoadError] = useState<string | null>(null);
   const [permissions, setPermissions] = useState<PermissionsSnapshot | null>(null);
   const [keyTopUp, setKeyTopUp] = useState<KeyTopUpStatus | null>(null);
+  const [virtualKeyboard, setVirtualKeyboard] = useState<VirtualKeyboardStatus | null>(null);
+  const [virtualKeyboardBusy, setVirtualKeyboardBusy] = useState(false);
   // The receiver's own takeover state; `status` only describes the active remote's source.
   const [receiverState, setReceiverState] = useState<UsbReceiverState | null>(null);
   const [autostart, setAutostartState] = useState(false);
@@ -248,6 +263,7 @@ export default function App() {
   const [addRemoteOpen, setAddRemoteOpen] = useState(false);
   const [editingRemote, setEditingRemote] = useState<RemoteData | null>(null);
   const [addLayerOpen, setAddLayerOpen] = useState(false);
+  const [addLayerCopyFromId, setAddLayerCopyFromId] = useState("");
   const [promptDialog, setPromptDialog] = useState<{
     title: string;
     description?: string;
@@ -307,6 +323,7 @@ export default function App() {
   const pressedSeqRef = useRef(0);
   const onboardingEvaluatedRef = useRef(false);
   const [techOpen, setTechOpen] = useState(false);
+  const [signalRecordingOpen, setSignalRecordingOpen] = useState(false);
   const [diagPreview, setDiagPreview] = useState("");
   const [exclusiveBusy, setExclusiveBusy] = useState(false);
   const [takeoverConfirmSecs, setTakeoverConfirmSecs] = useState<number | null>(null);
@@ -419,6 +436,7 @@ export default function App() {
     if (stRes.status === "fulfilled") setStatus(stRes.value);
     if (permsRes.status === "fulfilled") setPermissions(permsRes.value);
     void keyTopUpStatus().then(setKeyTopUp);
+    void virtualKeyboardStatus().then(setVirtualKeyboard);
     void getUsbReceiverState().then(setReceiverState, () => undefined);
     if (autoRes.status === "fulfilled") setAutostartState(autoRes.value);
     if (commonsRes.status === "fulfilled") setCommonActions(commonsRes.value);
@@ -639,12 +657,17 @@ export default function App() {
   // A dongle plugged in after launch, and the 补键组件's current state, show up when Settings
   // is opened.
   useEffect(() => {
-    if (tab !== "settings") return;
-    void listBtDongles()
-      .then(setBtDongles)
-      .catch(() => undefined);
-    void keyTopUpStatus()
-      .then(setKeyTopUp)
+    if (tab !== "settings" && tab !== "voice") return;
+    if (tab === "settings") {
+      void listBtDongles()
+        .then(setBtDongles)
+        .catch(() => undefined);
+      void keyTopUpStatus()
+        .then(setKeyTopUp)
+        .catch(() => undefined);
+    }
+    void virtualKeyboardStatus()
+      .then(setVirtualKeyboard)
       .catch(() => undefined);
   }, [tab]);
 
@@ -1406,15 +1429,40 @@ export default function App() {
     }
   };
 
-  const handleCreateLayer = async (appId: string, name: string) => {
+  const handleCreateLayer = async (appId: string, name: string, copyFromLayerId?: string) => {
     const id = `layer-${Date.now()}`;
+    const sourceLayer = copyFromLayerId
+      ? activeProfile?.app_layers.find((l) => l.id === copyFromLayerId)
+      : undefined;
     setAddLayerOpen(false);
+    setAddLayerCopyFromId("");
+    let copiedCount = 0;
     await updateActiveProfile(
-      (p) => ({
-        ...p,
-        app_layers: [...p.app_layers, { id, app_id: appId, name, enabled: true, overrides: {} }],
-      }),
-      tf("已创建「{name}」应用覆盖层", 'Created app layer "{name}"', { name })
+      (p) => {
+        const overrides = cloneAppLayerOverrides(p, copyFromLayerId);
+        copiedCount = Object.keys(overrides).length;
+        return {
+          ...p,
+          app_layers: [
+            ...p.app_layers,
+            {
+              id,
+              app_id: appId,
+              name,
+              enabled: true,
+              passthrough: Boolean(sourceLayer?.passthrough),
+              overrides,
+            },
+          ],
+        };
+      },
+      sourceLayer
+        ? tf(
+            "已创建「{name}」应用层（已复制「{src}」的 {n} 个按键设置）",
+            'Created app layer "{name}" (copied {n} override(s) from "{src}")',
+            { name, src: sourceLayer.name, n: copiedCount }
+          )
+        : tf("已创建「{name}」应用覆盖层", 'Created app layer "{name}"', { name })
     );
     setEditingLayerId(id);
   };
@@ -1819,16 +1867,24 @@ export default function App() {
     [configLoadError, pendingSetup.complete]
   );
 
+  // Only dedicated 0416 2.4G receivers use Windows WinUSB takeover; NEVER list standard USB HID /
+  // USB-audio-mic remotes (e.g. 1915:1025) as takeover targets.
   const usbDetectedDevices = useMemo(
-    () => detectedDevices.filter((d) => d.transport === "USB"),
+    () =>
+      detectedDevices.filter(
+        (d) =>
+          d.transport === "USB" &&
+          (d.needs_takeover || isTakeoverUsbPair(d.vendor, d.product))
+      ),
     [detectedDevices]
   );
 
-  // The receiver takeover row only applies to 2.4G receiver remotes; Bluetooth-only setups hide it.
+  // The receiver takeover row only applies to dedicated 0416 2.4G receivers; standard USB HID /
+  // USB-audio-mic remotes and Bluetooth-only setups hide it.
   const showReceiverTakeover =
     isWin &&
-    (isReceiverNeeded(receiverState, library?.remotes ?? []) ||
-      usbDetectedDevices.some((d) => d.needs_takeover));
+    (isReceiverNeeded(receiverState, library?.remotes ?? [], activeRemote) ||
+      usbDetectedDevices.length > 0);
 
   // Single source of truth for the selected Windows USB takeover device so the dropdown display,
   // Settings switch, and Onboarding button ALWAYS target the exact same concrete device instance!
@@ -1837,7 +1893,9 @@ export default function App() {
       const explicit = usbDetectedDevices.find((d) => d.id === selectedTakeoverDevId);
       if (explicit) return explicit;
     }
-    const activeUsbConn = activeRemote?.connections.find((c) => c.transport === "USB");
+    const activeUsbConn = activeRemote?.connections.find(
+      (c) => c.transport === "USB" && isTakeoverUsbPair(c.vendor, c.product)
+    );
     if (activeUsbConn) {
       const matched = usbDetectedDevices.find(
         (d) => d.vendor === activeUsbConn.vendor && d.product === activeUsbConn.product
@@ -1881,7 +1939,9 @@ export default function App() {
         label: effectiveTakeoverDevice.name,
       };
     }
-    const activeUsbConn = activeRemote?.connections.find((c) => c.transport === "USB");
+    const activeUsbConn = activeRemote?.connections.find(
+      (c) => c.transport === "USB" && isTakeoverUsbPair(c.vendor, c.product)
+    );
     if (activeUsbConn) {
       return {
         vendor: activeUsbConn.vendor,
@@ -2019,8 +2079,15 @@ export default function App() {
       {addLayerOpen && (
         <AddLayerModal
           platform={platform}
-          onClose={() => setAddLayerOpen(false)}
-          onCreate={(appId, name) => void handleCreateLayer(appId, name)}
+          existingLayers={activeProfile?.app_layers ?? []}
+          initialCopyFromLayerId={addLayerCopyFromId}
+          onClose={() => {
+            setAddLayerOpen(false);
+            setAddLayerCopyFromId("");
+          }}
+          onCreate={(appId, name, copyFromLayerId) =>
+            void handleCreateLayer(appId, name, copyFromLayerId)
+          }
         />
       )}
 
@@ -2048,6 +2115,22 @@ export default function App() {
           onCancel={() => setConfirmDialog(null)}
           onConfirm={confirmDialog.onConfirm}
           onSecondary={confirmDialog.onSecondary}
+        />
+      )}
+
+      {signalRecordingOpen && (
+        <SignalRecordingModal
+          onClose={() => setSignalRecordingOpen(false)}
+          onSaved={(path) =>
+            tell(
+              tf(
+                "已保存到桌面：{path}，把这个文件发给开发者即可。",
+                "Saved to Desktop: {path} — send this file to the developer.",
+                { path }
+              )
+            )
+          }
+          onError={(message) => tell(message, true)}
         />
       )}
 
@@ -2883,9 +2966,11 @@ export default function App() {
                     const count = Object.keys(l.overrides).length;
                     const suffix = !l.enabled
                       ? tr("（已停用）", " (Disabled)")
-                      : count > 0
-                        ? tf("（{n} 键）", " ({n} keys)", { n: count })
-                        : "";
+                      : l.passthrough
+                        ? tr("（暂停改键）", " (Ignored)")
+                        : count > 0
+                          ? tf("（{n} 键）", " ({n} keys)", { n: count })
+                          : "";
                     return (
                       <option key={l.id} value={l.id}>
                         {l.name}
@@ -2902,13 +2987,70 @@ export default function App() {
                     "为指定应用创建专属按键覆盖层；未设置的按键继续继承全局默认",
                     "Create an app-specific override layer; unassigned keys inherit Global Default"
                   )}
-                  onClick={() => setAddLayerOpen(true)}
+                  onClick={() => {
+                    setAddLayerCopyFromId("");
+                    setAddLayerOpen(true);
+                  }}
                 >
                   {tr("+ 应用层…", "+ App Layer…")}
                 </button>
 
                 {editingLayer && (
                   <>
+                    <button
+                      type="button"
+                      className="rh-btn is-sm is-quiet"
+                      title={tr(
+                        "把当前应用层的全部按键覆盖完整复制到另一个应用，复制后各自独立修改",
+                        "Copy all overrides from this layer to another app; both layers stay independent"
+                      )}
+                      onClick={() => {
+                        setAddLayerCopyFromId(editingLayer.id);
+                        setAddLayerOpen(true);
+                      }}
+                    >
+                      {tr("复制此层…", "Duplicate…")}
+                    </button>
+                    <button
+                      type="button"
+                      className={`rh-btn is-sm ${editingLayer.passthrough ? "is-primary" : "is-quiet"}`}
+                      title={
+                        editingLayer.passthrough
+                          ? tr(
+                              "当前已设为在此应用暂停改键：切到该应用时不触发任何映射（共享蓝牙/USB 遥控器原键直通）。点击恢复改键。",
+                              "Currently ignoring all remote keys while this app is focused. Click to resume remapping."
+                            )
+                          : tr(
+                              "适合自带遥控器操控的应用：开启后，切到该应用时 10RemoteHub 暂停处理按键，切回其他应用自动恢复。",
+                              "Pause all key remapping while this app is focused (useful for apps with built-in remote navigation); resumes automatically when switching away."
+                            )
+                      }
+                      onClick={() =>
+                        void updateActiveProfile(
+                          (p) => ({
+                            ...p,
+                            app_layers: p.app_layers.map((l) =>
+                              l.id === editingLayer.id
+                                ? { ...l, passthrough: !l.passthrough, enabled: !l.passthrough ? true : l.enabled }
+                                : l
+                            ),
+                          }),
+                          editingLayer.passthrough
+                            ? tf("已恢复在「{name}」启用改键", 'Resumed remapping in "{name}"', {
+                                name: editingLayer.name,
+                              })
+                            : tf(
+                                "已设为在「{name}」暂停改键（原键直通）",
+                                'Paused remapping in "{name}" (passthrough)',
+                                { name: editingLayer.name }
+                              )
+                        )
+                      }
+                    >
+                      {editingLayer.passthrough
+                        ? tr("恢复改键", "Resume Remap")
+                        : tr("暂停改键", "Ignore App")}
+                    </button>
                     <button
                       type="button"
                       className="rh-btn is-sm is-quiet"
@@ -3268,30 +3410,68 @@ export default function App() {
                   title={tr("遥控器操作", "Remote Voice Key")}
                   caption={tr("设置怎么按遥控器上的语音键", "Choose how you press the Voice button on your remote")}
                 >
-                  <SettingRow
-                    bordered={false}
-                    title={tr("语音键操作方式", "Recording Trigger")}
-                    description={tr(
-                      "单次录音最长 60 秒，到点自动结束并释放快捷键。",
-                      "Each session lasts up to 60 seconds and auto-stops to release the shortcut."
-                    )}
-                    control={
-                      <SegmentedControl
-                        ariaLabel={tr("遥控器语音键操作方式", "Remote Voice key behavior")}
-                        value={activeRemote.voice.record_mode}
-                        options={[
-                          { value: "hold", label: tr("按住说话，松开结束", "Hold to Talk") },
-                          { value: "toggle", label: tr("按一下开始，再按结束", "Press to Toggle") },
-                        ]}
-                        onChange={(record_mode) => void handleUpdateVoice({ record_mode })}
-                      />
-                    }
-                  />
-                  {toggleLosesVoiceStart(activeRemote) && (
-                    <p className="rh-card-caption rh-voice-mode-warn" role="note">
-                      {SETTINGS_COPY.toggleLosesStart}
-                    </p>
-                  )}
+                  {(() => {
+                    const holdUnsupported = holdVoiceKeyUnsupported(activeRemote);
+                    return (
+                      <>
+                        <SettingRow
+                          bordered={false}
+                          title={tr("语音键操作方式", "Recording Trigger")}
+                          description={tr(
+                            "单次录音最长 60 秒，到点自动结束并释放快捷键。",
+                            "Each session lasts up to 60 seconds and auto-stops to release the shortcut."
+                          )}
+                          control={
+                            <SegmentedControl
+                              ariaLabel={tr("遥控器语音键操作方式", "Remote Voice key behavior")}
+                              value={activeRemote.voice.record_mode}
+                              options={[
+                                {
+                                  value: "hold",
+                                  label: tr("按住说话，松开结束", "Hold to Talk"),
+                                  disabled: holdUnsupported,
+                                  tip: holdUnsupported
+                                    ? tr(
+                                        "这只遥控器的语音键按下约 0.12 秒后会自动松开，硬件不支持按住说话",
+                                        "This remote's voice key auto-releases ~0.12 s after pressing; Hold to Talk is unsupported"
+                                      )
+                                    : undefined,
+                                },
+                                { value: "toggle", label: tr("按一下开始，再按结束", "Press to Toggle") },
+                              ]}
+                              onChange={(record_mode) => {
+                                if (holdUnsupported && record_mode === "hold") return;
+                                void handleUpdateVoice({ record_mode });
+                              }}
+                            />
+                          }
+                        />
+                        {toggleLosesVoiceStart(activeRemote) && (
+                          <p className="rh-card-caption rh-voice-mode-warn" role="note">
+                            {SETTINGS_COPY.toggleLosesStart}
+                          </p>
+                        )}
+                        {holdUnsupported && (
+                          <p className="rh-card-caption" role="note">
+                            {tr(
+                              "这只遥控器的语音键按下约 0.12 秒后会自动松开，硬件不支持「按住说话，松开结束」，已锁定为「按一下开始，再按结束」。",
+                              "This remote's voice key auto-releases ~0.12 s after pressing; Hold to Talk is locked out and Press to Toggle is enforced."
+                            )}
+                          </p>
+                        )}
+                        {!holdUnsupported &&
+                          activeRemote.voice_protocol === "usb_audio_mic" &&
+                          activeRemote.voice.record_mode === "hold" && (
+                            <p className="rh-card-caption rh-voice-mode-warn" role="note">
+                              {tr(
+                                "提示：部分标准 USB 麦克风遥控器（如 1915:1025）的语音键固件会在按下约 0.12 秒后自动上报松开，按住说话会立刻中断；推荐改用「按一下开始，再按结束」。",
+                                "Tip: Some standard USB-mic remotes (such as 1915:1025) auto-release their voice key ~0.12 s after pressing; Press to Toggle is recommended."
+                              )}
+                            </p>
+                          )}
+                      </>
+                    );
+                  })()}
                   <SettingRow
                     title={SETTINGS_COPY.autoFocusTitle}
                     description={SETTINGS_COPY.autoFocusDesc}
@@ -3375,17 +3555,27 @@ export default function App() {
                       2. <strong>{tr("麦克风设备", "Microphone Device")}</strong>
                       {tr("：", ": ")}
                       {activeRemote.voice.mic_source === "remote"
-                        ? tf(
-                            "把语音输入法的麦克风保持为「系统默认」（说话时会自动切换到 {dev}，松手后自动恢复原麦克风），不要在语音软件里锁死其他麦克风。",
-                            'Keep your dictation app microphone on "System Default" (it automatically switches to {dev} while speaking and restores afterward) — do not hard-lock another mic.',
-                            {
-                              dev: isMac
-                                ? "10RemoteHub Microphone"
-                                : isWin
-                                  ? "CABLE Output"
-                                  : tr("本应用虚拟麦克风", "the app's virtual microphone"),
-                            }
-                          )
+                        ? activeRemote.voice_protocol === "usb_audio_mic"
+                          ? activeRemote.voice.input_routing === "fixed"
+                            ? tr(
+                                "已在下方选择固定路由：请在语音输入法里直接选择该遥控器的 USB 麦克风（如 Mic Device），10RemoteHub 不会改动系统默认麦克风。",
+                                "Fixed routing is selected below: choose this remote's USB microphone (e.g. Mic Device) directly in your speech app; 10RemoteHub will not touch the system default mic."
+                              )
+                            : tr(
+                                "把语音输入法的麦克风保持为「系统默认」（说话时会自动临时切换到遥控器自带的 USB 麦克风，说完自动切回你原来的电脑/外接麦克风），不需要虚拟麦克风。",
+                                'Keep your dictation app microphone on "System Default" (it automatically switches to the remote\'s own USB microphone while speaking and restores your original mic afterward — no virtual mic needed).'
+                              )
+                          : tf(
+                              "把语音输入法的麦克风保持为「系统默认」（说话时会自动切换到 {dev}，松手后自动恢复原麦克风），不要在语音软件里锁死其他麦克风。",
+                              'Keep your dictation app microphone on "System Default" (it automatically switches to {dev} while speaking and restores afterward) — do not hard-lock another mic.',
+                              {
+                                dev: isMac
+                                  ? "10RemoteHub Microphone"
+                                  : isWin
+                                    ? "CABLE Output"
+                                    : tr("本应用虚拟麦克风", "the app's virtual microphone"),
+                              }
+                            )
                         : tr(
                             "保持语音输入法使用你当前的电脑麦克风即可，不需要安装虚拟麦克风。",
                             "Keep using your computer's regular microphone in your dictation app — no virtual mic needed."
@@ -3393,14 +3583,86 @@ export default function App() {
                     </div>
                   </div>
 
-                  {isWin && (
-                    <div className="rh-voice-warn-note">{VOICE_ALIGNMENT_COPY.winDoubaoNote}</div>
+                  {isWin && virtualKeyboard?.supported && !virtualKeyboard.ready && (
+                    <div
+                      className="rh-voice-warn-note"
+                      style={{
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        gap: 12,
+                        flexWrap: "wrap",
+                      }}
+                    >
+                      <span style={{ flex: 1, minWidth: 220 }}>{VOICE_ALIGNMENT_COPY.winDoubaoNote}</span>
+                      {virtualKeyboard.package_present && (
+                        <button
+                          type="button"
+                          className="rh-btn is-sm"
+                          disabled={virtualKeyboardBusy}
+                          onClick={() => {
+                            setVirtualKeyboardBusy(true);
+                            void installVirtualKeyboard()
+                              .then((msg) => {
+                                tell(localizeBackendMessage(msg));
+                                return virtualKeyboardStatus().then(setVirtualKeyboard);
+                              })
+                              .catch((e) => tell(localizeBackendMessage(String(e)), true))
+                              .finally(() => setVirtualKeyboardBusy(false));
+                          }}
+                        >
+                          {virtualKeyboardBusy
+                            ? tr("补装中…", "Installing…")
+                            : tr("一键补装", "Install")}
+                        </button>
+                      )}
+                    </div>
                   )}
 
                   <div className="rh-flow-box">{voiceFlowSummary}</div>
                 </SettingCard>
 
-                {activeRemote.voice.mic_source === "remote" && (() => {
+                {activeRemote.voice.mic_source === "remote" && activeRemote.voice_protocol === "usb_audio_mic" && (
+                  <SettingCard
+                    step={4}
+                    title={tr("遥控器自带标准 USB 麦克风", "Built-in Standard USB Microphone")}
+                    caption={tr(
+                      "这只遥控器已作为系统标准 USB 麦克风接入，无需虚拟麦克风驱动，也无需解码。",
+                      "This remote exposes a standard OS USB microphone directly — no virtual microphone driver or audio codec needed."
+                    )}
+                    badge={<StatusPill tone="ok">{tr("免驱可用", "Plug & Play")}</StatusPill>}
+                  >
+                    <SettingRow
+                      bordered={false}
+                      title={tr("默认麦克风切换方式", "Microphone Routing Mode")}
+                      description={
+                        activeRemote.voice.input_routing === "fixed"
+                          ? tr(
+                              "不改动系统默认麦克风；请在你的语音输入法里直接选好这只遥控器的 USB 麦克风。",
+                              "Leaves the system default microphone untouched; pick this remote's USB mic directly in your speech app."
+                            )
+                          : tr(
+                              "平时保持你原来的电脑/外接麦克风不变；按下遥控器语音键说话时自动临时切到遥控器 USB 麦克风，说完自动切回（兼容微信、讯飞、豆包和系统听写）。",
+                              "Keeps your normal computer/external mic untouched; temporarily switches to the remote's USB mic while speaking and restores afterwards."
+                            )
+                      }
+                      control={
+                        <SegmentedControl
+                          compact
+                          ariaLabel={tr("麦克风切换方式", "Microphone routing mode")}
+                          value={activeRemote.voice.input_routing ?? "auto"}
+                          options={[
+                            { value: "auto", label: tr("自动临时切换", "Auto Switch") },
+                            { value: "fixed", label: tr("已在输入法固定", "Fixed in App") },
+                          ]}
+                          onChange={(input_routing) => void handleUpdateVoice({ input_routing })}
+                        />
+                      }
+                    />
+                  </SettingCard>
+                )}
+
+                {activeRemote.voice.mic_source === "remote" && activeRemote.voice_protocol !== "usb_audio_mic" && (() => {
                   const explicitOutput = activeRemote.voice.output_device?.trim() || "";
                   const routeReady = explicitOutput
                     ? (selectedRouteStatus?.ok ??
@@ -3633,6 +3895,18 @@ export default function App() {
                         }
                       />
                       <SettingRow
+                        title={tr("录一段给开发者", "Record Signals for the Developer")}
+                        description={tr(
+                          "语音键或某个键没反应时用：照提示按几下遥控器，软件把收到的原始信号连同日志存成一个文件，开发者一次就能看清。",
+                          "When the voice key or another key does nothing: press a few keys as prompted and the raw signals are saved with the logs in one file."
+                        )}
+                        control={
+                          <button type="button" className="rh-btn is-sm" onClick={() => setSignalRecordingOpen(true)}>
+                            {tr("开始", "Start")}
+                          </button>
+                        }
+                      />
+                      <SettingRow
                         title={tr("麦克风切换方式", "Microphone Routing")}
                         description={tr(
                           "自动切换会在说话时临时切到虚拟麦克风并在结束后恢复原设备；若你已在语音软件里固定选择了虚拟麦克风，可选「固定不切换」。",
@@ -3832,7 +4106,7 @@ export default function App() {
               />
             </SettingCard>
 
-            {(showReceiverTakeover || btDongles.length > 0 || keyTopUp?.supported) && (
+            {(showReceiverTakeover || btDongles.length > 0 || keyTopUp?.supported || virtualKeyboard?.supported) && (
               <SettingCard
                 title={showReceiverTakeover ? tr("接收器与连接模式", "Receiver & Connection") : tr("遥控器连接", "Remote Connections")}
                 caption={
@@ -4124,6 +4398,85 @@ export default function App() {
                           type="button"
                           className="rh-btn is-sm is-quiet"
                           onClick={() => void keyTopUpStatus().then(setKeyTopUp)}
+                        >
+                          {tr("重新检测", "Re-detect")}
+                        </button>
+                      </>
+                    }
+                  />
+                )}
+
+                {virtualKeyboard?.supported && (
+                  <SettingRow
+                    title={tr("虚拟键盘驱动", "Virtual Keyboard Driver")}
+                    description={tr(
+                      "安装时自动配好（基于开源 WinUHid 用户态驱动，免重启、支持安全启动），统一以真实硬件键盘方式发送全部语音快捷键与遥控器按键，直接兼容微信、讯飞、豆包语音输入法（长按右 Alt）及管理员权限窗口；随时可移除，移除后自动退回系统普通按键模式。",
+                      "Installed automatically with setup via open-source WinUHid UMDF driver (no reboot, Secure Boot compatible). Sends all voice hotkeys and remote shortcuts as real hardware keyboard input so WeType, iFlytek, Doubao (Right Alt), and elevated admin windows all work uniformly; removable anytime."
+                    )}
+                    control={
+                      <>
+                        <StatusPill
+                          tone={
+                            virtualKeyboard.ready
+                              ? "ok"
+                              : virtualKeyboard.driver_installed
+                                ? "accent"
+                                : "neutral"
+                          }
+                        >
+                          {virtualKeyboard.ready
+                            ? tr("已生效", "Active")
+                            : virtualKeyboard.driver_installed
+                              ? tr("未启动", "Stopped")
+                              : virtualKeyboard.package_present
+                                ? tr("未安装", "Not Installed")
+                                : tr("未内置驱动", "Driver Missing")}
+                        </StatusPill>
+                        {!virtualKeyboard.ready && virtualKeyboard.package_present && (
+                          <button
+                            type="button"
+                            className="rh-btn is-sm"
+                            disabled={virtualKeyboardBusy}
+                            onClick={() => {
+                              setVirtualKeyboardBusy(true);
+                              void installVirtualKeyboard()
+                                .then((msg) => {
+                                  tell(localizeBackendMessage(msg));
+                                  return virtualKeyboardStatus().then(setVirtualKeyboard);
+                                })
+                                .catch((e) => tell(localizeBackendMessage(String(e)), true))
+                                .finally(() => setVirtualKeyboardBusy(false));
+                            }}
+                          >
+                            {virtualKeyboardBusy
+                              ? tr("安装中…", "Installing…")
+                              : tr("一键安装", "Install")}
+                          </button>
+                        )}
+                        {(virtualKeyboard.ready || virtualKeyboard.driver_installed) && (
+                          <button
+                            type="button"
+                            className="rh-btn is-sm is-quiet"
+                            disabled={virtualKeyboardBusy}
+                            onClick={() => {
+                              setVirtualKeyboardBusy(true);
+                              void uninstallVirtualKeyboard()
+                                .then((msg) => {
+                                  tell(localizeBackendMessage(msg));
+                                  return virtualKeyboardStatus().then(setVirtualKeyboard);
+                                })
+                                .catch((e) => tell(localizeBackendMessage(String(e)), true))
+                                .finally(() => setVirtualKeyboardBusy(false));
+                            }}
+                          >
+                            {tr("移除", "Remove")}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="rh-btn is-sm is-quiet"
+                          disabled={virtualKeyboardBusy}
+                          onClick={() => void virtualKeyboardStatus().then(setVirtualKeyboard)}
                         >
                           {tr("重新检测", "Re-detect")}
                         </button>
@@ -4788,6 +5141,9 @@ export default function App() {
                       }
                     >
                       {tr("导出日志", "Export Logs")}
+                    </button>
+                    <button type="button" className="rh-btn is-sm" onClick={() => setSignalRecordingOpen(true)}>
+                      {tr("录一段给开发者", "Record Signals")}
                     </button>
                     <button type="button" className="rh-btn is-sm is-quiet" onClick={() => void openLogsDir()}>
                       {tr("打开日志位置", "Open Logs Folder")}

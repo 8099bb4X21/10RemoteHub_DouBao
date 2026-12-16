@@ -5,6 +5,30 @@
 
 use std::sync::Mutex;
 
+/// True when a Windows PnP device/parent instance ID (e.g. `USB\VID_1915&PID_1025&MI_00\...`)
+/// belongs to `(vendor, product)`.
+pub fn pnp_id_matches_vid_pid(instance_id: &str, vendor: u16, product: u16) -> bool {
+    if vendor == 0 && product == 0 {
+        return false;
+    }
+    let needle = format!("VID_{vendor:04X}&PID_{product:04X}");
+    instance_id.to_ascii_uppercase().contains(&needle)
+}
+
+/// Read-only probe: true when Windows currently exposes an active standard USB audio capture
+/// endpoint (UAC microphone) belonging to `(vendor, product)`.
+pub fn has_usb_audio_mic_for_vid_pid(vendor: u16, product: u16) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        native::find_usb_audio_capture_endpoint_for_vid_pid(vendor, product).is_some()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (vendor, product);
+        false
+    }
+}
+
 /// Scale signed 16-bit little-endian PCM by `gain_db` with safe saturation.
 pub fn apply_gain_pcm16_le(pcm: &[u8], gain_db: f32) -> Vec<u8> {
     if (gain_db - 0.0).abs() < 0.05 {
@@ -621,6 +645,84 @@ mod native {
         decoded
     }
 
+    fn capture_endpoint_matches_vid_pid(endpoint_id: &str, vendor: u16, product: u16) -> bool {
+        use windows_sys::Win32::Devices::DeviceAndDriverInstallation::{
+            CM_Get_Device_IDW, CM_Get_Parent, CM_LOCATE_DEVNODE_NORMAL, CM_Locate_DevNodeW,
+            CR_SUCCESS,
+        };
+        let pnp = format!(r"SWD\MMDEVAPI\{endpoint_id}");
+        let w = to_wide(&pnp);
+        let mut devinst: u32 = 0;
+        if unsafe { CM_Locate_DevNodeW(&mut devinst, w.as_ptr(), CM_LOCATE_DEVNODE_NORMAL) }
+            != CR_SUCCESS
+        {
+            return false;
+        }
+        let mut cur = devinst;
+        for _ in 0..5 {
+            let mut parent: u32 = 0;
+            if unsafe { CM_Get_Parent(&mut parent, cur, 0) } != CR_SUCCESS || parent == 0 {
+                break;
+            }
+            let mut buf = [0u16; 512];
+            if unsafe { CM_Get_Device_IDW(parent, buf.as_mut_ptr(), buf.len() as u32, 0) }
+                == CR_SUCCESS
+            {
+                let id = from_wide_nul(&buf);
+                if pnp_id_matches_vid_pid(&id, vendor, product) {
+                    return true;
+                }
+            }
+            cur = parent;
+        }
+        false
+    }
+
+    pub fn find_usb_audio_capture_endpoint_for_vid_pid(vendor: u16, product: u16) -> Option<String> {
+        if vendor == 0 && product == 0 {
+            return None;
+        }
+        let _com = ComGuard::enter();
+        unsafe {
+            let enumerator = create_com(
+                "{BCDE0395-E52F-467C-8E3D-C4579291692E}",
+                "{A95664D2-9614-4F35-A746-DE8DB63617E6}",
+            )?;
+            let vtbl = *(enumerator as *const *const *const c_void);
+            let enum_ep: unsafe extern "system" fn(*mut c_void, u32, u32, *mut *mut c_void) -> i32 =
+                std::mem::transmute(*vtbl.add(3));
+            let mut coll: *mut c_void = ptr::null_mut();
+            let mut found = None;
+            if enum_ep(enumerator, E_CAPTURE, DEVICE_STATE_ACTIVE, &mut coll) == 0 && !coll.is_null()
+            {
+                let c_vtbl = *(coll as *const *const *const c_void);
+                let get_count: unsafe extern "system" fn(*mut c_void, *mut u32) -> i32 =
+                    std::mem::transmute(*c_vtbl.add(3));
+                let get_item: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32 =
+                    std::mem::transmute(*c_vtbl.add(4));
+                let mut count = 0u32;
+                if get_count(coll, &mut count) == 0 {
+                    for i in 0..count {
+                        let mut dev: *mut c_void = ptr::null_mut();
+                        if get_item(coll, i, &mut dev) == 0 && !dev.is_null() {
+                            if let Some(id) = mmdevice_get_id(dev) {
+                                if capture_endpoint_matches_vid_pid(&id, vendor, product) {
+                                    found = Some(id);
+                                    com_release(dev);
+                                    break;
+                                }
+                            }
+                            com_release(dev);
+                        }
+                    }
+                }
+                com_release(coll);
+            }
+            com_release(enumerator);
+            found
+        }
+    }
+
     pub fn find_target_capture_endpoint(output_device: Option<&str>) -> Option<String> {
         if let Some(raw_wanted) = output_device.map(str::trim).filter(|s| !s.is_empty()) {
             let wanted = resolve_explicit_render_friendly_name(raw_wanted);
@@ -785,11 +887,11 @@ mod native {
     }
 
     pub struct LiveWinAudio {
-        writer: WasapiWriter,
+        writer: Option<WasapiWriter>,
         gain_db: f32,
         saved_defaults: Vec<(u32, String)>,
         target_endpoint: Option<String>,
-        /// Default recording roles this take switched, and those already on the virtual mic.
+        /// Default recording roles this take switched, and those already on the target mic.
         pub switched: usize,
         pub already_on_target: usize,
     }
@@ -904,8 +1006,62 @@ mod native {
             };
 
             Ok(Self {
-                writer,
+                writer: Some(writer),
                 gain_db,
+                switched: saved_defaults.len(),
+                saved_defaults,
+                target_endpoint,
+                already_on_target,
+            })
+        }
+
+        /// Switch Windows default capture endpoints temporarily to a remote's own standard USB
+        /// microphone (no virtual mic or WASAPI render playback needed).
+        pub fn start_usb_mic(
+            vendor: u16,
+            product: u16,
+            switch_default_input: bool,
+        ) -> Result<Self, (String, Option<PendingAudioRestore>)> {
+            let ep = find_usb_audio_capture_endpoint_for_vid_pid(vendor, product).ok_or_else(|| {
+                (
+                    format!(
+                        "未检测到遥控器（{vendor:04X}:{product:04X}）对应的 USB 麦克风，请确认接收器已插稳。"
+                    ),
+                    None,
+                )
+            })?;
+            let mut saved_defaults: Vec<(u32, String)> = Vec::new();
+            let mut target_endpoint = None;
+            let mut already_on_target = 0;
+            if switch_default_input {
+                let current_roles: Vec<(u32, Option<String>)> = ROLES
+                    .iter()
+                    .map(|&role| (role, current_default_capture(role)))
+                    .collect();
+                let (to_switch, already) =
+                    plan_safe_capture_switch(&current_roles, &ep).map_err(|e| (e, None))?;
+                already_on_target = already;
+                for (role, prev) in to_switch {
+                    if let Err(err) = set_default_endpoint(&ep, role) {
+                        let (rem, failed_rb) =
+                            rollback_switched_capture_defaults(&saved_defaults, Some(&ep));
+                        let rb_note = if failed_rb.is_empty() {
+                            String::new()
+                        } else {
+                            format!(
+                                "（警告：恢复原默认麦克风角色 {failed_rb:?} 失败，请在系统声音设置中检查）"
+                            )
+                        };
+                        let un_restored = (!rem.is_empty()).then_some((rem, Some(ep)));
+                        return Err((format!("{err}{rb_note}"), un_restored));
+                    }
+                    saved_defaults.push((role, prev));
+                }
+                target_endpoint = Some(ep);
+            }
+            Ok(Self {
+                writer: None,
+                gain_db: 0.0,
                 switched: saved_defaults.len(),
                 saved_defaults,
                 target_endpoint,
@@ -919,13 +1075,13 @@ mod native {
         }
 
         /// What the writer did to keep this take audible.
-        pub fn report(&self) -> TakeReport {
-            self.writer.report()
+        pub fn report(&self) -> Option<TakeReport> {
+            self.writer.as_ref().map(|w| w.report())
         }
 
         /// Another process records from the virtual mic's capture side.
         pub fn listening(&self) -> Option<bool> {
-            self.writer.listening()
+            self.writer.as_ref().and_then(|w| w.listening())
         }
 
         /// Returns `Ok(false)` when the writer already holds about ten seconds (the chunk is dropped).
@@ -933,14 +1089,19 @@ mod native {
             if pcm.is_empty() {
                 return Ok(true);
             }
+            let Some(writer) = self.writer.as_mut() else {
+                return Ok(true);
+            };
             let data = apply_gain_pcm16_le(pcm, self.gain_db);
             let samples: Vec<i16> = data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
-            self.writer.push(&samples)
+            writer.push(&samples)
         }
 
         pub fn stop_checked(&mut self) -> Result<(), String> {
             // The session already waited for its queued audio; this only covers the last chunk.
-            self.writer.stop(std::time::Duration::from_millis(500));
+            if let Some(writer) = self.writer.as_mut() {
+                writer.stop(std::time::Duration::from_millis(500));
+            }
             if self.saved_defaults.is_empty() {
                 return Ok(());
             }
@@ -1129,8 +1290,63 @@ impl WinAudioBridge {
             (Ok(()), _, n) if n > 0 => "already_virtual_before_take",
             _ => "not_switched",
         };
-        self.log(&format!("vmic take {} default_mic={mic}", s.report().summary()));
+        let summary = s
+            .report()
+            .map(|r| r.summary())
+            .unwrap_or_else(|| "usb_audio_mic".to_string());
+        self.log(&format!("vmic take {summary} default_mic={mic}"));
         res
+    }
+
+    pub fn has_usb_audio_mic(&self, vendor: u16, product: u16) -> bool {
+        has_usb_audio_mic_for_vid_pid(vendor, product)
+    }
+
+    pub fn start_usb_mic(
+        &self,
+        vendor: u16,
+        product: u16,
+        switch_default_input: bool,
+    ) -> Result<(), String> {
+        #[cfg(target_os = "windows")]
+        {
+            let mut guard = self.active.lock().unwrap();
+            let mut pending = self.pending_restore.lock().unwrap();
+            if let Some(mut prev) = guard.take() {
+                if self.finish_take(&mut prev).is_err() {
+                    if let Some(rest) = prev.take_pending_restore() {
+                        pending.get_or_insert(rest);
+                    }
+                }
+            }
+            if let Some((saved, target)) = pending.take() {
+                let (remaining, res) =
+                    native::retry_pending_restore(&saved, target.as_deref());
+                if res.is_err() && !remaining.is_empty() {
+                    *pending = Some((remaining, target));
+                }
+            }
+            let effective_switch = switch_default_input && pending.is_none();
+            match native::LiveWinAudio::start_usb_mic(vendor, product, effective_switch) {
+                Ok(stream) => {
+                    self.persist_capture(Some(&stream), pending.as_ref());
+                    *guard = Some(stream);
+                    Ok(())
+                }
+                Err((msg, un_restored)) => {
+                    if let Some(rest) = un_restored {
+                        pending.get_or_insert(rest);
+                    }
+                    self.persist_capture(None, pending.as_ref());
+                    Err(msg)
+                }
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (vendor, product, switch_default_input);
+            Err("当前平台暂不支持标准 USB 麦克风自动切换".into())
+        }
     }
 
     pub fn is_virtual_mic_ready(&self) -> bool {
@@ -1348,5 +1564,18 @@ impl WinAudioBridge {
 impl Drop for WinAudioBridge {
     fn drop(&mut self) {
         let _ = self.stop_checked();
+    }
+}
+
+#[cfg(test)]
+mod usb_mic_tests {
+    use super::pnp_id_matches_vid_pid;
+
+    #[test]
+    fn windows_pnp_ancestor_id_matches_usb_vid_pid() {
+        assert!(pnp_id_matches_vid_pid(r"USB\VID_1915&PID_1025&MI_00\6&1234", 0x1915, 0x1025));
+        assert!(pnp_id_matches_vid_pid(r"usb\vid_1915&pid_1025\7&abc", 0x1915, 0x1025));
+        assert!(!pnp_id_matches_vid_pid(r"USB\VID_0416&PID_0602&MI_03\7&1", 0x1915, 0x1025));
+        assert!(!pnp_id_matches_vid_pid(r"USB\VID_0000&PID_0000\1", 0, 0));
     }
 }

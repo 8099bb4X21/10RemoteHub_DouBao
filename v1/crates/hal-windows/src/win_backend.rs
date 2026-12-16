@@ -1476,32 +1476,30 @@ mod native {
     }
 
     /// `0416:0602` / `0416:0601` receiver as Windows sees it right now: `(plugged in, taken over)`.
-    /// Taken over means both `MI_03` (voice) and `MI_04` (keyboard) run on WinUSB; a `0416:0601`
-    /// taken over by 1.1.x (only `MI_03`) therefore asks for takeover again.
+    /// Taken over means `MI_03` (voice), `MI_04` (keyboard), and `MI_01` (Consumer Control media/Home
+    /// keys, when exposed by the receiver) all run on WinUSB; receivers taken over by <=1.1.2 (only
+    /// `MI_03` + `MI_04`, Issue #27) therefore ask for takeover again so Home stops opening the browser.
     pub fn usb_receiver_0416_state() -> (bool, bool) {
         const DN_STARTED: u32 = 0x0000_0008;
-        let check_on_winusb = |instances: &[String], mi: &str| {
-            instances.iter().any(|id| {
-                id.to_ascii_uppercase().contains(mi)
-                    && read_device_service_name(id).is_some_and(|s| s.eq_ignore_ascii_case("WinUSB"))
-                    && unsafe {
-                        let w = to_wide(id);
-                        let mut devinst: u32 = 0;
-                        let (mut status, mut problem) = (0u32, 0u32);
-                        CM_Locate_DevNodeW(&mut devinst, w.as_ptr(), CM_LOCATE_DEVNODE_NORMAL)
-                            == CR_SUCCESS
-                            && CM_Get_DevNode_Status(&mut status, &mut problem, devinst, 0) == CR_SUCCESS
-                            && status & DN_STARTED != 0
-                            && problem == 0
-                    }
-            })
+        let is_winusb_started = |id: &str| {
+            read_device_service_name(id).is_some_and(|s| s.eq_ignore_ascii_case("WinUSB"))
+                && unsafe {
+                    let w = to_wide(id);
+                    let mut devinst: u32 = 0;
+                    let (mut status, mut problem) = (0u32, 0u32);
+                    CM_Locate_DevNodeW(&mut devinst, w.as_ptr(), CM_LOCATE_DEVNODE_NORMAL)
+                        == CR_SUCCESS
+                        && CM_Get_DevNode_Status(&mut status, &mut problem, devinst, 0) == CR_SUCCESS
+                        && status & DN_STARTED != 0
+                        && problem == 0
+                }
         };
         for filter in ["VID_0416&PID_0602", "VID_0416&PID_0601"] {
             let present = list_present_usb_instances(filter);
             if !present.is_empty() {
                 return (
                     true,
-                    check_on_winusb(&present, "&MI_03") && check_on_winusb(&present, "&MI_04"),
+                    crate::winusb_ops::is_0416_taken_over_with(&present, is_winusb_started),
                 );
             }
         }
@@ -1604,16 +1602,13 @@ mod native {
         }
     }
 
-    /// Inspects Windows `Enum\{instance_id}\CompatibleIDs` (`REG_MULTI_SZ`) to verify the USB
-    /// device/interface actually exposes USB Bluetooth HCI class (`E0/01/01`) rather than a Wi-Fi
-    /// or HID device that merely shares a vendor ID (R5-12).
-    pub fn is_usb_bt_hci_instance(instance_id: &str) -> bool {
+    fn read_compatible_ids(instance_id: &str) -> Vec<String> {
         let subkey = to_wide(&format!("SYSTEM\\CurrentControlSet\\Enum\\{instance_id}"));
         let val_name = to_wide("CompatibleIDs");
         unsafe {
             let mut hkey: HKEY = ptr::null_mut();
             if RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), 0, KEY_READ, &mut hkey) != 0 {
-                return false;
+                return Vec::new();
             }
             let mut typ = 0u32;
             let mut bytes = 0u32;
@@ -1627,7 +1622,7 @@ mod native {
             );
             if rc != 0 || (typ != REG_MULTI_SZ && typ != REG_SZ) || bytes == 0 || bytes > 16_384 {
                 RegCloseKey(hkey);
-                return false;
+                return Vec::new();
             }
             let mut buf = vec![0u16; (bytes as usize).div_ceil(2)];
             let rc2 = RegQueryValueExW(
@@ -1640,15 +1635,26 @@ mod native {
             );
             RegCloseKey(hkey);
             if rc2 != 0 {
-                return false;
+                return Vec::new();
             }
-            let ids: Vec<String> = buf
-                .split(|&c| c == 0)
+            buf.split(|&c| c == 0)
                 .filter(|s| !s.is_empty())
                 .map(String::from_utf16_lossy)
-                .collect();
-            super::has_bt_hci_compatible_id(&ids)
+                .collect()
         }
+    }
+
+    /// Inspects Windows `Enum\{instance_id}\CompatibleIDs` (`REG_MULTI_SZ`) to verify the USB
+    /// device/interface actually exposes USB Bluetooth HCI class (`E0/01/01`) rather than a Wi-Fi
+    /// or HID device that merely shares a vendor ID (R5-12).
+    pub fn is_usb_bt_hci_instance(instance_id: &str) -> bool {
+        super::has_bt_hci_compatible_id(&read_compatible_ids(instance_id))
+    }
+
+    /// Inspects Windows `Enum\{instance_id}\CompatibleIDs` to detect USB Audio Class (`Class_01`)
+    /// interfaces (such as UAC microphones on `1915:1025&MI_00`) that must NEVER be switched to WinUSB.
+    pub fn is_usb_audio_instance(instance_id: &str) -> bool {
+        super::has_usb_audio_compatible_id(&read_compatible_ids(instance_id))
     }
 
     /// Real Windows SetupAPI + cfgmgr32 + Registry implementation of `WinUsbBackend`.
@@ -2236,11 +2242,24 @@ pub fn has_bt_hci_compatible_id(ids: &[String]) -> bool {
     })
 }
 
+/// Pure cross-platform check for USB Audio Class (`Class_01`) inside Windows CompatibleIDs.
+/// Matches `USB\Class_01`, `USB\Class_01&...`, and `USB\COMPAT_VID_xxxx&Class_01...` without
+/// false-matching `SubClass_01`.
+pub fn has_usb_audio_compatible_id(ids: &[String]) -> bool {
+    ids.iter().any(|raw| {
+        let up = raw.to_ascii_uppercase();
+        up.contains("\\CLASS_01&")
+            || up.contains("&CLASS_01&")
+            || up.ends_with("\\CLASS_01")
+            || up.ends_with("&CLASS_01")
+    })
+}
+
 #[cfg(target_os = "windows")]
 pub use native::{
-    LiveWindowsDriverBackend, is_usb_bt_hci_instance, list_present_usb_instances,
-    list_present_usb_instances_checked, run_elevated_helper, usb_device_driver_state,
-    usb_receiver_0416_state,
+    LiveWindowsDriverBackend, is_usb_audio_instance, is_usb_bt_hci_instance,
+    list_present_usb_instances, list_present_usb_instances_checked, run_elevated_helper,
+    usb_device_driver_state, usb_receiver_0416_state,
 };
 
 type SuppressionSink = Arc<dyn Fn(&[String]) + Send + Sync>;
@@ -2594,6 +2613,20 @@ impl PlatformBackend for WinPlatformBackend {
             .start_with_device(gain_db, switch_default_input, output_device)
     }
 
+    fn audio_start_usb_mic(
+        &self,
+        vendor: u16,
+        product: u16,
+        switch_default_input: bool,
+    ) -> Result<(), String> {
+        self.audio
+            .start_usb_mic(vendor, product, switch_default_input)
+    }
+
+    fn has_usb_audio_mic(&self, vendor: u16, product: u16) -> bool {
+        self.audio.has_usb_audio_mic(vendor, product)
+    }
+
     fn audio_feed_pcm16k(&self, pcm_le16: &[u8]) -> Result<(), String> {
         self.audio.feed_pcm16k(pcm_le16)
     }
@@ -2785,29 +2818,28 @@ impl PlatformBackend for WinPlatformBackend {
                     out.push(dev);
                     continue;
                 }
-                // Group present USB interfaces by distinct physical USB device parent so
-                // multi-unit setups expose each concrete instance explicitly.
-                let mut parents = std::collections::BTreeSet::new();
+                // Group present USB interfaces by distinct physical USB device parent (case-insensitive!
+                // Windows `CM_Get_Parent` may return lowercase hex while `list_present_usb_instances`
+                // returns uppercase for the exact same physical `USB\VID_XXXX&PID_YYYY\...` device).
+                let mut parents = std::collections::BTreeMap::<String, String>::new();
                 for inst in &matches {
                     let up = inst.to_ascii_uppercase();
-                    if up.contains("&MI_") {
-                        if let Some(p) = backend.parent_instance_id(inst) {
-                            parents.insert(p);
-                        } else {
-                            parents.insert(inst.clone());
-                        }
+                    let chosen = if up.contains("&MI_") {
+                        backend.parent_instance_id(inst).unwrap_or_else(|| inst.clone())
                     } else {
-                        parents.insert(inst.clone());
-                    }
+                        inst.clone()
+                    };
+                    let key = chosen.to_ascii_uppercase();
+                    parents.entry(key).or_insert(chosen);
                 }
                 if parents.len() <= 1 {
-                    if let Some(inst) = parents.into_iter().next().or_else(|| matches.into_iter().next()) {
+                    if let Some(inst) = parents.into_values().next().or_else(|| matches.into_iter().next()) {
                         dev.id = inst.clone();
                         dev.instance_id = Some(inst);
                     }
                     out.push(dev);
                 } else {
-                    for inst in parents {
+                    for inst in parents.into_values() {
                         let tail = inst
                             .rsplit('\\')
                             .next()

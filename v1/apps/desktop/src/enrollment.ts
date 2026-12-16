@@ -245,6 +245,11 @@ export function deviceAccess(dev: DetectedDevice): { level: AccessLevel; text: s
     detail = tr("已通过外接蓝牙棒直连，按键都能读。", "Connected directly via external USB Bluetooth dongle — all keys are readable.");
   } else if (isBluetooth(dev.transport)) {
     detail = tr("电脑蓝牙已经读到这只遥控器的按键。", "System Bluetooth is reading keys from this remote.");
+  } else if (dev.voice_protocol === "usb_audio_mic") {
+    detail = tr(
+      "电脑已经读到这个 USB 接收器的按键，并自动识别出它自带的标准 USB 麦克风（无需虚拟麦克风）。",
+      "System is reading keys from this USB receiver and detected its built-in standard USB microphone (no virtual mic needed)."
+    );
   } else {
     detail = tr("电脑已经读到这个 USB 接收器的按键。", "System is reading keys from this USB receiver.");
   }
@@ -695,7 +700,7 @@ const STEP_HELP_ZH: Partial<Record<string, [string, string[]]>> = {
     "已发送识别快捷键，但识别软件没有出字",
     [
       "核对 10RemoteHub 里的识别快捷键与快捷键方式是否与识别软件完全一致。",
-      "Windows 请确认没有使用豆包输入法（推荐微信输入法），且当前前台窗口不是管理员权限窗口（UIPI 隔离）。",
+      "Windows 如使用豆包语音输入法（长按右 Alt）或管理员权限窗口，请到「通用设置」确认「虚拟键盘驱动」显示为「已生效」（未生效可一键补装）。",
       "确认识别软件里选对了正在使用的麦克风。",
     ],
   ],
@@ -761,7 +766,7 @@ const STEP_HELP_EN: Partial<Record<string, [string, string[]]>> = {
     "Dictation shortcut sent, but no text appeared",
     [
       "Verify the trigger shortcut and trigger mode match your speech app exactly.",
-      "On Windows, ensure the foreground window is not elevated (UIPI) and avoid IMEs that block synthetic keys.",
+      "On Windows, if using Doubao Voice Input (Right Alt) or an elevated admin window, verify Virtual Keyboard Driver shows Active in Settings.",
       "Verify the speech app is listening on the active microphone.",
     ],
   ],

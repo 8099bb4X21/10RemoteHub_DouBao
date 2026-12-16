@@ -2597,6 +2597,7 @@ fn mouse_move_serde_and_opener_conflict_validation() {
         app_id: "com.apple.Safari".into(),
         name: "Safari".into(),
         enabled: true,
+        passthrough: false,
         overrides: BTreeMap::from([(
             "b-left".into(),
             BTreeMap::from([(GestureSlot::Double, act.clone())]),
@@ -2707,4 +2708,28 @@ fn github_downloads_fall_back_to_mirrors_in_order() {
         default_update_feed_sources("http://127.0.0.1:8799/latest.json"),
         vec!["http://127.0.0.1:8799/latest.json"]
     );
+}
+
+/// `0416:0602` reports its voice key itself (`01 82 03`, byte 6 = press / release) whatever the
+/// phase; the engine merges that with `hid:7:62`. `0416:0601` keeps its own start/stop handling.
+#[test]
+fn usb_0416_0602_reports_the_receiver_voice_key() {
+    let press = [0x01, 0x82, 0x03, 0x00, 0x00, 0x00, 0x01, 0x00, 0x78];
+    let release = [0x01, 0x82, 0x03, 0x00, 0x00, 0x00, 0x00, 0x00];
+    let mut s = Usb0416VoiceSession::new();
+    let ev = s.feed_report(&press, 1000);
+    assert_eq!(ev.receiver_voice_key, Some(true));
+    assert_eq!(s.phase(), Usb0416Phase::HandshakeStep1, "the press still starts the handshake");
+    // Busy re-press: still acknowledged, still reported.
+    let ev = s.feed_report(&press, 1100);
+    assert_eq!(ev.receiver_voice_key, Some(true));
+    assert_eq!(&ev.commands[0][..4], &[0x01, 0x82, 0x01, 0x00]);
+    let ev = s.feed_report(&release, 1200);
+    assert_eq!(ev.receiver_voice_key, Some(false));
+    assert!(!ev.is_empty());
+    assert_eq!(s.feed_report(&[0x01, 0x86, 0x00], 1300).receiver_voice_key, None);
+
+    let mut s0601 = Usb0416VoiceSession::new_for_product(0x0601);
+    assert_eq!(s0601.feed_report(&press, 1000).receiver_voice_key, None);
+    assert_eq!(s0601.feed_report(&release, 1200).receiver_voice_key, None);
 }

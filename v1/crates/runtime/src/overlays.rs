@@ -59,6 +59,8 @@ pub enum HudSnapshot {
     VoiceStatus {
         label: String,
         remote_mic: bool,
+        #[serde(default)]
+        show_meter: bool,
         level: u8,
     },
     MouseMove {
@@ -152,6 +154,7 @@ enum ActiveOverlay {
     VoiceStatus {
         label: String,
         remote_mic: bool,
+        show_meter: bool,
         level: u8,
     },
     Toast {
@@ -297,11 +300,12 @@ impl OverlayManager {
         self.active = ActiveOverlay::None;
     }
 
-    pub fn show_voice_status(&mut self, label: String, remote_mic: bool) -> bool {
+    pub fn show_voice_status(&mut self, label: String, remote_mic: bool, show_meter: bool) -> bool {
         if !self.is_open() {
             self.active = ActiveOverlay::VoiceStatus {
                 label,
                 remote_mic,
+                show_meter,
                 level: 0,
             };
             return true;
@@ -596,10 +600,12 @@ impl OverlayManager {
             ActiveOverlay::VoiceStatus {
                 label,
                 remote_mic,
+                show_meter,
                 level,
             } => HudSnapshot::VoiceStatus {
                 label: label.clone(),
                 remote_mic: *remote_mic,
+                show_meter: *show_meter,
                 level: *level,
             },
         }

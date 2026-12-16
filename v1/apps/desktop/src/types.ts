@@ -73,6 +73,7 @@ export interface AppLayerData {
   app_id: string;
   name: string;
   enabled: boolean;
+  passthrough?: boolean;
   overrides: Record<string, Partial<Record<GestureSlot, ActionData>>>;
 }
 
@@ -263,7 +264,7 @@ export type HudSnapshot =
       layer_id?: string;
     }
   | { kind: "app_switcher" }
-  | { kind: "voice_status"; label: string; remote_mic: boolean; level: number }
+  | { kind: "voice_status"; label: string; remote_mic: boolean; show_meter?: boolean; level: number }
   | {
       kind: "mouse_move";
       active_dir?: string;

@@ -630,36 +630,52 @@ export function AddRemoteModal({
     if (rect) placeRect(rect);
   };
 
+  const activeVoiceProto = selected?.voice_protocol ?? editingRemote?.voice_protocol ?? null;
+  const isProtocolDrivenVoice =
+    isReceiver0416 ||
+    activeVoiceProto === "fiber0d" ||
+    activeVoiceProto === "atv_voice" ||
+    activeVoiceProto === "hid_msbc";
+
   const placeRect = (rect: [number, number, number, number]) => {
     if (cropMode) return;
     setLearnFeedback(null);
 
-    // Voice-key position-only marking: save hotspot immediately without requiring physical key press!
-    // For the 0416:0602 USB receiver, automatically populate its protocol-fixed voice trigger (`hid:7:62`)
-    // matching V0.3.2 `photo_template.py:bind_protocol_voice_key`.
     if (voicePromptStage === "mark_voice_pos") {
-      setButtons((prev) => {
-        const existingIdx = prev.findIndex((b) => b.role === "voice");
-        const nextList: ButtonData[] =
-          existingIdx >= 0
-            ? prev.map((b, i) => (i === existingIdx ? { ...b, rect } : b))
-            : [
-                ...prev,
-                {
-                  id: `btn-voice-${Date.now()}`,
-                  name: tr("语音", "Voice"),
-                  trigger: "",
-                  role: "voice",
-                  rect,
-                  action: { kind: "voice" },
-                  double_action: { kind: "none" },
-                  long_action: { kind: "none" },
-                },
-              ];
-        return bindProtocolVoiceTrigger(nextList, isReceiver0416);
-      });
-      setPendingRect(null);
-      setVoicePromptStage("voice_marked_next");
+      if (isProtocolDrivenVoice) {
+        // Protocol-driven voice remotes (0416 / FIBER0D / ATV Voice / HID mSBC): save hotspot
+        // immediately without requiring a physical voice key press.
+        setButtons((prev) => {
+          const existingIdx = prev.findIndex((b) => b.role === "voice");
+          const nextList: ButtonData[] =
+            existingIdx >= 0
+              ? prev.map((b, i) => (i === existingIdx ? { ...b, rect } : b))
+              : [
+                  ...prev,
+                  {
+                    id: `btn-voice-${Date.now()}`,
+                    name: tr("语音", "Voice"),
+                    trigger: "",
+                    role: "voice",
+                    rect,
+                    action: { kind: "voice" },
+                    double_action: { kind: "none" },
+                    long_action: { kind: "none" },
+                  },
+                ];
+          return bindProtocolVoiceTrigger(nextList, isReceiver0416);
+        });
+        setPendingRect(null);
+        setVoicePromptStage("voice_marked_next");
+      } else {
+        // Standard HID / standard USB-mic remotes (e.g. 1915:1025): capture the actual HID key
+        // emitted by the physical voice key (system dictation/search is suppressed while learning).
+        setAppendTriggerBtnId(null);
+        setPendingRect(rect);
+        setPendingName(tr("语音", "Voice"));
+        setPendingRole("voice");
+        setVoicePromptStage("none");
+      }
       return;
     }
 
@@ -867,7 +883,7 @@ export function AddRemoteModal({
           preset: "wechat",
           trigger_keys: ["alt"],
           trigger_mode: "hold",
-          record_mode: "hold",
+          record_mode: dev.voice_protocol === "usb_audio_mic" ? "toggle" : "hold",
           gain_db: 12,
           auto_focus: false,
           app_layers_enabled: true,
@@ -1086,7 +1102,9 @@ export function AddRemoteModal({
                     {displayTransport(dev.transport)} ·{" "}
                     {dev.exclusive_ready
                       ? tr("支持完整按键与语音", "Full keys & voice supported")
-                      : tr("标准按键模式", "Standard key mode")}
+                      : dev.voice_protocol === "usb_audio_mic"
+                        ? tr("标准按键 + 免驱 USB 麦克风", "Standard keys + plug-and-play USB mic")
+                        : tr("标准按键模式", "Standard key mode")}
                   </span>
                 </button>
               ))}
@@ -1541,9 +1559,18 @@ export function AddRemoteModal({
                     <>
                       <div className="rh-learn-step-title">{tr("标出语音键", "Mark Voice Key")}</div>
                       <div className="rh-card-caption">
-                        {tr("在照片上点一下语音键的位置即可，", "Just click where the Voice key is on the photo — ")}
-                        <strong>{tr("不需要按手里的语音键", "do not press the physical Voice key")}</strong>
-                        {tr("。", ".")}
+                        {isProtocolDrivenVoice ? (
+                          <>
+                            {tr("在照片上点一下语音键的位置即可，", "Just click where the Voice key is on the photo — ")}
+                            <strong>{tr("不需要按手里的语音键", "do not press the physical Voice key")}</strong>
+                            {tr("。", ".")}
+                          </>
+                        ) : (
+                          tr(
+                            "在照片上点一下语音键的位置，然后按一下手里的语音键录入信号（学键期间已临时屏蔽系统听写/搜索）。",
+                            "Click where the Voice key is on the photo, then press the physical Voice key once to record its signal (system dictation/search is temporarily suppressed)."
+                          )
+                        )}
                       </div>
                       <div className="rh-learn-step-actions">
                         <button

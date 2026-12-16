@@ -33,17 +33,39 @@ export interface OnboardingReadiness {
   complete: boolean;
 }
 
+/** Only dedicated `0416:0602` / `0416:0601` 2.4G receivers use Windows WinUSB takeover (`MI_01`/`MI_03`/`MI_04`). */
+export function isTakeoverUsbPair(vendor: number, product: number): boolean {
+  return vendor === 0x0416 && (product === 0x0602 || product === 0x0601);
+}
+
+function remoteUsesTakeoverReceiver(remote: RemoteData | null | undefined): boolean {
+  return Boolean(
+    remote?.connections?.some(
+      (c) => c.transport === "USB" && isTakeoverUsbPair(c.vendor, c.product)
+    )
+  );
+}
+
 /**
- * The Windows receiver takeover step only applies to 2.4G receiver remotes (type 1): when a
- * receiver is plugged in / already taken over, or a remote with a USB connection was added.
- * Bluetooth-only setups (system Bluetooth or dongle-direct) never see or count it.
+ * The Windows receiver takeover step only applies to dedicated `0416:0602` / `0416:0601` 2.4G
+ * receivers (type 1): when one is plugged in / already taken over, or when the active remote
+ * (or library when activeRemote is unspecified) uses a `0416` USB receiver.
+ * Standard USB HID / USB-audio-mic remotes (such as `1915:1025`) and Bluetooth-only setups
+ * never need WinUSB takeover (switching `MI_00` to WinUSB on a USB-audio remote would disable its mic).
  */
 export function isReceiverNeeded(
   receiver: UsbReceiverState | null | undefined,
-  remotes: RemoteData[]
+  remotes: RemoteData[],
+  activeRemote?: RemoteData | null
 ): boolean {
   if (receiver?.present || receiver?.taken_over) return true;
-  return remotes.some((r) => r.connections?.some((c) => c.transport === "USB"));
+  if (activeRemote) {
+    const resolved = remotes.find((r) => r.id === activeRemote.id) ?? activeRemote;
+    if (resolved.connections && resolved.connections.length > 0) {
+      return remoteUsesTakeoverReceiver(resolved);
+    }
+  }
+  return remotes.some(remoteUsesTakeoverReceiver);
 }
 
 /**
@@ -72,10 +94,11 @@ export function evaluateOnboardingReadiness(params: {
   const micOk = Boolean(permissions.virtual_mic_installed);
   const hasRemotes = remotes.length > 0;
   const exclusiveOk = receiver ? receiver.taken_over : Boolean(status?.exclusive_keys);
-  // No USB receiver plugged in (e.g. Bluetooth remotes only): the takeover step does not apply.
-  const receiverNeeded = isReceiverNeeded(receiver, remotes);
-  const needsRemoteMic = activeRemote?.voice.mic_source === "remote";
-  const remoteHasVoiceProto = Boolean(activeRemote?.voice_protocol);
+  // No 0416 USB receiver plugged in / active (e.g. standard USB-audio-mic or Bluetooth remotes): takeover does not apply.
+  const receiverNeeded = isReceiverNeeded(receiver, remotes, activeRemote);
+  const isUsbAudioMic = activeRemote?.voice_protocol === "usb_audio_mic";
+  const needsRemoteMic = activeRemote?.voice.mic_source === "remote" && !isUsbAudioMic;
+  const remoteHasVoiceProto = Boolean(activeRemote?.voice_protocol) && !isUsbAudioMic;
   const voiceChannelReady = !remoteHasVoiceProto || status?.voice.state === "ready";
 
   if (isMac) {
@@ -239,9 +262,10 @@ export function OnboardingModal({
   const micOk = Boolean(permissions?.virtual_mic_installed);
   const hasRemotes = remotes.length > 0;
   const exclusiveOk = receiver ? receiver.taken_over : Boolean(status?.exclusive_keys);
-  const receiverNeeded = isReceiverNeeded(receiver, remotes);
-  const needsRemoteMic = activeRemote?.voice.mic_source === "remote";
-  const remoteHasVoiceProto = Boolean(activeRemote?.voice_protocol);
+  const receiverNeeded = isReceiverNeeded(receiver, remotes, activeRemote);
+  const isUsbAudioMic = activeRemote?.voice_protocol === "usb_audio_mic";
+  const needsRemoteMic = activeRemote?.voice.mic_source === "remote" && !isUsbAudioMic;
+  const remoteHasVoiceProto = Boolean(activeRemote?.voice_protocol) && !isUsbAudioMic;
   const voiceChannelReady = !remoteHasVoiceProto || status?.voice.state === "ready";
   const macAllPermsOk = accessOk && inputOk && (!needsRemoteMic || micOk);
   const winSetupDone =

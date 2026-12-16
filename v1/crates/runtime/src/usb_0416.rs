@@ -354,8 +354,9 @@ fn run_supervisor(
             }
         };
 
-        // 1. Independently claim key interfaces (`MI_01`, `MI_04`); on Windows only those taken over
-        // onto WinUSB open (`MI_04` for both receivers), the rest stay with the system.
+        // 1. Independently claim key interfaces (`MI_01`, `MI_04`); on Windows, receivers taken
+        // over by 1.1.3+ expose both `MI_01` (Consumer Control: Home/Back/OK/Volume/Mute) and
+        // `MI_04` (Keyboard) on WinUSB; earlier takeovers expose `MI_04` only until re-taken over.
         let keys_stop = Arc::new(AtomicBool::new(false));
         let mut key_threads = Vec::new();
         let mut mi04_claimed = false;
@@ -365,6 +366,7 @@ fn run_supervisor(
             let iface = match claim_usb_interface(&device, iface_num) {
                 Ok(i) => i,
                 Err(err) => {
+                    log.line(&format!("key_iface={iface_num} claim_failed err={err}"));
                     on_event(SourceEvent::CollectorDiagnostic {
                         stage: CollectorStage::KeyClaimFailed,
                         interface: Some(iface_num),
@@ -392,13 +394,25 @@ fn run_supervisor(
                 if stop.load(Ordering::Acquire) {
                     break;
                 }
+                log.line(&format!("key_iface={iface_num} desc_timeout len={desc_len}"));
                 continue;
             };
-            let Ok(desc) = desc_res.into_result() else {
-                continue;
+            let desc = match desc_res.into_result() {
+                Ok(d) => d,
+                Err(err) => {
+                    log.line(&format!("key_iface={iface_num} desc_err={err} len={desc_len}"));
+                    continue;
+                }
             };
-            let Ok(mut parser) = HidReports::parse(&desc) else {
-                continue;
+            let mut parser = match HidReports::parse(&desc) {
+                Ok(p) => p,
+                Err(err) => {
+                    log.line(&format!(
+                        "key_iface={iface_num} parse_err={err} raw_len={}",
+                        desc.len()
+                    ));
+                    continue;
+                }
             };
             let Some((ep_addr, ep_is_bulk, ep_pkt_size)) = iface.descriptors().find_map(|alt| {
                 alt.endpoints()
@@ -411,8 +425,16 @@ fn run_supervisor(
                         )
                     })
             }) else {
+                log.line(&format!("key_iface={iface_num} no_in_endpoint"));
                 continue;
             };
+
+            log.line(&format!(
+                "key_iface={iface_num} ready ep=0x{ep_addr:02X}({},{}B) desc_len={}",
+                if ep_is_bulk { "bulk" } else { "intr" },
+                ep_pkt_size,
+                desc.len()
+            ));
 
             if iface_num == 4 {
                 mi04_claimed = true;
@@ -1087,6 +1109,9 @@ fn flush_voice_events(
                 }
             }
         }
+    }
+    if let Some(down) = ev.receiver_voice_key {
+        on_event(SourceEvent::ReceiverVoiceKey { down });
     }
     match ev.voice {
         Some(true) => on_event(SourceEvent::VoiceStart),

@@ -9,7 +9,8 @@
 
 param(
     [string]$OutDir = "",
-    [string]$VbCableZip = ""
+    [string]$VbCableZip = "",
+    [string]$WinUHidDir = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -152,7 +153,7 @@ function Assert-NoDynamicVcRuntimeImports {
     Write-Host ("==> Verified static VC runtime (0 dynamic VCRUNTIME/MSVCP imports, {0} system DLL imports): {1}" -f $imports.Count, (Split-Path -Leaf $ExePath))
 }
 
-$PkgVersion = "1.1.2"
+$PkgVersion = "1.1.3"
 $VbCableUrl = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip"
 $VbCableExpectedSha256 = "b950e39f01af1d04ea623c8f6d8eb9b6ea5c477c637295fabf20631c85116bfb"
 
@@ -208,26 +209,57 @@ if ($ActualVbSha -ne $VbCableExpectedSha256) {
 }
 Write-Host "==> Verified official VB-CABLE archive SHA-256: $ActualVbSha"
 
+$WinUHidStageDir = Join-Path $WinBinsDir "winuhid"
+$WinUHidBundled = $false
+$WinUHidRequired = @("WinUHidDriver.inf", "WinUHidDriver.cat", "WinUHidDriver.dll", "WinUHidCertificate.cer")
+if ($WinUHidDir) {
+    if (-not (Test-Path -LiteralPath $WinUHidDir)) {
+        throw "Provided -WinUHidDir not found: $WinUHidDir"
+    }
+    New-Item -ItemType Directory -Force -Path $WinUHidStageDir | Out-Null
+    foreach ($f in $WinUHidRequired) {
+        $src = Join-Path $WinUHidDir $f
+        if (-not (Test-Path -LiteralPath $src)) {
+            throw "Missing required WinUHid driver file in -WinUHidDir: $src"
+        }
+        Copy-Item -Force $src (Join-Path $WinUHidStageDir $f)
+    }
+    $WinUHidBundled = $true
+    Write-Host "==> Staged optional MIT WinUHid UMDF virtual keyboard driver from: $WinUHidDir"
+} elseif ((Test-Path -LiteralPath $WinUHidStageDir) -and (@($WinUHidRequired | Where-Object { Test-Path -LiteralPath (Join-Path $WinUHidStageDir $_) }).Count -eq $WinUHidRequired.Count)) {
+    $WinUHidBundled = $true
+    Write-Host "==> Using existing staged WinUHid UMDF virtual keyboard driver in: $WinUHidStageDir"
+} else {
+    Write-Host "==> WinUHid driver package not provided (-WinUHidDir); building installer without optional Doubao virtual keyboard driver."
+}
+
 # Dynamic Tauri config override mapping helper executables & bundled VB-CABLE straight into $INSTDIR
 $OverridePath = Join-Path $DesktopDir "src-tauri\tauri.windows-release.json"
+$ResourcesMap = [ordered]@{
+    "resources/pinyin-simp-dictionary.txt" = "resources/pinyin-simp-dictionary.txt"
+    "resources/LICENSE-pinyin-simp.txt" = "resources/LICENSE-pinyin-simp.txt"
+    "resources/AUTHORS-pinyin-simp.txt" = "resources/AUTHORS-pinyin-simp.txt"
+    "resources/NOTICE-codec-g7221.md" = "resources/NOTICE-codec-g7221.md"
+    "resources/NOTICE-codec-msbc.md" = "resources/NOTICE-codec-msbc.md"
+    "resources/COPYING.LGPLv2.1" = "resources/COPYING.LGPLv2.1"
+    "resources/NOTICE-vb-cable.txt" = "resources/NOTICE-vb-cable.txt"
+    "resources/NOTICE-winuhid.txt" = "resources/NOTICE-winuhid.txt"
+    "resources/NOTICE-bt-dongle-firmware.txt" = "resources/NOTICE-bt-dongle-firmware.txt"
+    "resources/THIRD_PARTY_NOTICES.txt" = "resources/THIRD_PARTY_NOTICES.txt"
+    "win-bins/10RemoteHubDriverService.exe" = "10RemoteHubDriverService.exe"
+    "win-bins/10remotehub-cli.exe" = "10remotehub-cli.exe"
+    "win-bins/vbcable/VBCABLE_Driver_Pack45.zip" = "vbcable/VBCABLE_Driver_Pack45.zip"
+}
+if ($WinUHidBundled) {
+    foreach ($f in $WinUHidRequired) {
+        $ResourcesMap["win-bins/winuhid/$f"] = "winuhid/$f"
+    }
+}
 $OverrideJson = @{
     bundle = @{
         # Shown as the installer's agree-to-continue page: what gets installed and its effects.
         licenseFile = "nsis/install-notice.txt"
-        resources = @{
-            "resources/pinyin-simp-dictionary.txt" = "resources/pinyin-simp-dictionary.txt"
-            "resources/LICENSE-pinyin-simp.txt" = "resources/LICENSE-pinyin-simp.txt"
-            "resources/AUTHORS-pinyin-simp.txt" = "resources/AUTHORS-pinyin-simp.txt"
-            "resources/NOTICE-codec-g7221.md" = "resources/NOTICE-codec-g7221.md"
-            "resources/NOTICE-codec-msbc.md" = "resources/NOTICE-codec-msbc.md"
-            "resources/COPYING.LGPLv2.1" = "resources/COPYING.LGPLv2.1"
-            "resources/NOTICE-vb-cable.txt" = "resources/NOTICE-vb-cable.txt"
-            "resources/NOTICE-bt-dongle-firmware.txt" = "resources/NOTICE-bt-dongle-firmware.txt"
-            "resources/THIRD_PARTY_NOTICES.txt" = "resources/THIRD_PARTY_NOTICES.txt"
-            "win-bins/10RemoteHubDriverService.exe" = "10RemoteHubDriverService.exe"
-            "win-bins/10remotehub-cli.exe" = "10remotehub-cli.exe"
-            "win-bins/vbcable/VBCABLE_Driver_Pack45.zip" = "vbcable/VBCABLE_Driver_Pack45.zip"
-        }
+        resources = $ResourcesMap
     }
 } | ConvertTo-Json -Depth 5
 [System.IO.File]::WriteAllText($OverridePath, $OverrideJson, (New-Object System.Text.UTF8Encoding($false)))

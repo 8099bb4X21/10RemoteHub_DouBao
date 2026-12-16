@@ -547,6 +547,22 @@ pub trait PlatformBackend: Send + Sync {
     ) -> Result<(), String> {
         self.audio_start(gain_db, switch_default_input)
     }
+    /// Temporarily switch system default input to the standard USB audio microphone belonging to
+    /// `(vendor, product)` (for `VoiceProtocolId::UsbAudioMic` remotes — no virtual mic or PCM
+    /// playback needed). Restored cleanly by `audio_stop()` / `audio_stop_checked()`.
+    fn audio_start_usb_mic(
+        &self,
+        _vendor: u16,
+        _product: u16,
+        _switch_default_input: bool,
+    ) -> Result<(), String> {
+        Err("当前系统暂不支持标准 USB 麦克风自动切换".into())
+    }
+    /// True when the system currently exposes an active standard USB audio input device matching
+    /// `(vendor, product)`.
+    fn has_usb_audio_mic(&self, _vendor: u16, _product: u16) -> bool {
+        false
+    }
     fn audio_feed_pcm16k(&self, pcm_le16: &[u8]) -> Result<(), String>;
     /// Feed PCM and report whether the frame was actually delivered (`Ok(true)`) or dropped due to output queue backpressure (`Ok(false)`).
     fn audio_feed_pcm16k_tracked(&self, pcm_le16: &[u8]) -> Result<bool, String> {

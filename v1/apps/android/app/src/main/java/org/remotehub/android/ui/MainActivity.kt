@@ -116,6 +116,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import org.remotehub.android.core.AppUpdater
+import org.remotehub.android.core.InstalledAppInfo
+import org.remotehub.android.shizuku.ShizukuStatus
 import kotlinx.coroutines.flow.MutableStateFlow
 import org.remotehub.android.core.AndroidActionSpec
 import org.remotehub.android.core.AndroidAppLayer
@@ -467,8 +469,13 @@ class MainActivity : ComponentActivity() {
                     onUpsertBinding = { session.upsertBinding(it) },
                     onRemoveBinding = { session.removeBinding(it) },
                     onSetEditingLayer = { session.setEditingLayer(it) },
-                    onAddAppLayer = { pkg, label -> session.addAppLayer(pkg, label) },
+                    onAddAppLayer = { pkg, label, copyFromLayerId, overwrite ->
+                        session.addAppLayer(pkg, label, copyFromLayerId, overwrite)
+                    },
                     onDeleteAppLayer = { session.deleteAppLayer(it) },
+                    onToggleAppLayerPassthrough = { id, passthrough ->
+                        session.setAppLayerPassthrough(id, passthrough)
+                    },
                     onUpsertLayerOverride = { layerId, bindingId, s, d, l ->
                         session.upsertLayerOverride(layerId, bindingId, s, d, l)
                     },
@@ -476,6 +483,9 @@ class MainActivity : ComponentActivity() {
                     onToggleAutoStartOnBoot = { session.setAutoStartOnBoot(it) },
                     onTryLocalAdbAccessibility = { onDone -> session.enableAccessibilityViaLocalAdbAsync(onDone) },
                     onOpenDeviceSystemSettings = { openDeviceSystemSettings(this) },
+                    onRequestShizuku = { session.requestShizukuAuthorization() },
+                    onOpenShizukuApp = { session.openShizukuApp() },
+                    onRefreshShizuku = { session.refreshShizukuStatus() },
                     onToggleRoot = { session.toggleRootEnhancedMode(it) },
                     onToggleRootExclusiveGrab = { session.toggleRootExclusiveGrab(it) },
                     onToggleCursorMode = { session.toggleCursorModeFromUi() },
@@ -718,13 +728,17 @@ private fun RemoteHubApp(
     onUpsertBinding: (AndroidKeyBinding) -> Unit,
     onRemoveBinding: (AndroidKeyBinding) -> Unit,
     onSetEditingLayer: (String?) -> Unit,
-    onAddAppLayer: (String, String) -> Unit,
+    onAddAppLayer: (String, String, String?, Boolean) -> Unit,
     onDeleteAppLayer: (String) -> Unit,
+    onToggleAppLayerPassthrough: (String, Boolean) -> Unit,
     onUpsertLayerOverride: (String, String, AndroidActionSpec?, AndroidActionSpec?, AndroidActionSpec?) -> Unit,
     onToggleRemapping: (Boolean) -> Unit,
     onToggleAutoStartOnBoot: (Boolean) -> Unit,
     onTryLocalAdbAccessibility: ((LocalAdbActivator.ActivationOutcome) -> Unit) -> Unit,
     onOpenDeviceSystemSettings: () -> Unit,
+    onRequestShizuku: () -> Unit,
+    onOpenShizukuApp: () -> Unit,
+    onRefreshShizuku: () -> Unit,
     onToggleRoot: (Boolean) -> Unit,
     onToggleRootExclusiveGrab: (Boolean) -> Unit,
     onToggleCursorMode: () -> Boolean,
@@ -766,6 +780,9 @@ private fun RemoteHubApp(
     var showAccessibilityGuide by remember { mutableStateOf(false) }
     var showOemPermissionGuide by remember { mutableStateOf(false) }
     var showAddAppLayerPicker by remember { mutableStateOf(false) }
+    var addLayerCopySourceId by remember { mutableStateOf<String?>(null) }
+    var addLayerDedicatedCopyMode by remember { mutableStateOf(false) }
+    var pendingOverwriteTarget by remember { mutableStateOf<Pair<InstalledAppInfo, String>?>(null) }
 
     var pulseActive by remember { mutableStateOf(false) }
     LaunchedEffect(state.lastTriggeredAtMs) {
@@ -861,9 +878,18 @@ private fun RemoteHubApp(
                 onSetEditingLayer = onSetEditingLayer,
                 onOpenAddAppLayer = {
                     onRefreshInstalledApps()
+                    addLayerCopySourceId = null
+                    addLayerDedicatedCopyMode = false
+                    showAddAppLayerPicker = true
+                },
+                onOpenCopyAppLayer = { layerId ->
+                    onRefreshInstalledApps()
+                    addLayerCopySourceId = layerId
+                    addLayerDedicatedCopyMode = true
                     showAddAppLayerPicker = true
                 },
                 onDeleteAppLayer = onDeleteAppLayer,
+                onToggleAppLayerPassthrough = onToggleAppLayerPassthrough,
                 onSetPhotoLearningMode = onSetPhotoLearningMode,
                 onSelectPhotoSpot = onSelectPhotoSpot,
                 onCancelPendingSpot = onCancelPendingSpot,
@@ -909,6 +935,9 @@ private fun RemoteHubApp(
                 state = state,
                 onToggleRemapping = onToggleRemapping,
                 onToggleAutoStartOnBoot = onToggleAutoStartOnBoot,
+                onRequestShizuku = onRequestShizuku,
+                onOpenShizukuApp = onOpenShizukuApp,
+                onRefreshShizuku = onRefreshShizuku,
                 onToggleRoot = onToggleRoot,
                 onToggleRootExclusiveGrab = onToggleRootExclusiveGrab,
                 onSetCursorSpeedLevel = onSetCursorSpeedLevel,
@@ -1009,6 +1038,9 @@ private fun RemoteHubApp(
                             state = state,
                             onToggleRemapping = onToggleRemapping,
                             onToggleAutoStartOnBoot = onToggleAutoStartOnBoot,
+                            onRequestShizuku = onRequestShizuku,
+                            onOpenShizukuApp = onOpenShizukuApp,
+                            onRefreshShizuku = onRefreshShizuku,
                             onToggleRoot = onToggleRoot,
                             onToggleRootExclusiveGrab = onToggleRootExclusiveGrab,
                             onSetCursorSpeedLevel = onSetCursorSpeedLevel,
@@ -1171,13 +1203,70 @@ private fun RemoteHubApp(
     }
 
     if (showAddAppLayerPicker) {
+        val activeLayers = state.activeRemote?.appLayers.orEmpty()
+        val copySourceLayer = addLayerCopySourceId?.let { sid -> activeLayers.firstOrNull { it.id == sid } }
+        val existingPkgs = activeLayers.map { it.packageName }.toSet()
+        val excludePkgs = if (addLayerDedicatedCopyMode && copySourceLayer != null) {
+            setOf(copySourceLayer.packageName)
+        } else {
+            emptySet()
+        }
         InstalledAppPickerSheet(
-            title = "为哪个应用创建专属按键层",
+            title = if (addLayerDedicatedCopyMode && copySourceLayer != null) {
+                "将「${copySourceLayer.appName}」复制到哪个应用"
+            } else {
+                "为哪个应用创建专属按键层"
+            },
+            subtitle = if (addLayerDedicatedCopyMode && copySourceLayer != null) {
+                "将完整复制 ${copySourceLayer.overrides.size} 个定制按键（单击 / 双击 / 长按），复制后两个应用各自独立微调。"
+            } else null,
             apps = state.installedApps,
+            existingLayerPackages = existingPkgs,
+            excludePackages = excludePkgs,
+            copySources = if (addLayerDedicatedCopyMode) emptyList() else activeLayers,
+            selectedCopySourceId = addLayerCopySourceId,
+            onSelectCopySourceId = { addLayerCopySourceId = it },
             onDismiss = { showAddAppLayerPicker = false },
             onSelectApp = { app ->
-                onAddAppLayer(app.packageName, app.label)
+                val srcId = addLayerCopySourceId
                 showAddAppLayerPicker = false
+                if (!srcId.isNullOrBlank() && app.packageName in existingPkgs) {
+                    pendingOverwriteTarget = app to srcId
+                } else {
+                    onAddAppLayer(app.packageName, app.label, srcId, false)
+                }
+            },
+        )
+    }
+
+    pendingOverwriteTarget?.let { (targetApp, sourceId) ->
+        val srcName = state.activeRemote?.appLayers?.firstOrNull { it.id == sourceId }?.appName ?: "原应用层"
+        AlertDialog(
+            onDismissRequest = { pendingOverwriteTarget = null },
+            containerColor = RhTokens.Canvas,
+            title = { Text("覆盖已有应用层？", fontWeight = FontWeight.Bold, color = RhTokens.InkPrimary) },
+            text = {
+                Text(
+                    "「${targetApp.label}」已有应用层。确定要用「$srcName」的全部按键设置覆盖它吗？原设置将被替换。",
+                    fontSize = 14.sp,
+                    color = RhTokens.InkSecondary,
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingOverwriteTarget = null
+                        onAddAppLayer(targetApp.packageName, targetApp.label, sourceId, true)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = RhTokens.Accent),
+                ) {
+                    Text("覆盖复制", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingOverwriteTarget = null }) {
+                    Text("取消", color = RhTokens.InkSecondary)
+                }
             },
         )
     }
@@ -1929,7 +2018,9 @@ private fun MappingStageTab(
     onOpenRemoteSwitcher: () -> Unit,
     onSetEditingLayer: (String?) -> Unit,
     onOpenAddAppLayer: () -> Unit,
+    onOpenCopyAppLayer: (String) -> Unit,
     onDeleteAppLayer: (String) -> Unit,
+    onToggleAppLayerPassthrough: (String, Boolean) -> Unit,
     onSetPhotoLearningMode: (Boolean) -> Unit,
     onSelectPhotoSpot: (Float, Float) -> Unit,
     onCancelPendingSpot: () -> Unit,
@@ -2081,11 +2172,27 @@ private fun MappingStageTab(
                 )
                 active.appLayers.forEach { layer ->
                     LayerPill(
-                        label = layer.appName,
+                        label = if (layer.passthrough) "${layer.appName} · 暂停" else layer.appName,
                         selected = state.editingLayerId == layer.id,
                         onClick = { onSetEditingLayer(layer.id) },
                         onRemove = if (state.editingLayerId == layer.id) ({ onDeleteAppLayer(layer.id) }) else null,
                     )
+                }
+                state.editingLayer?.let { curLayer ->
+                    Surface(
+                        shape = CircleShape,
+                        color = RhTokens.AccentSoft,
+                        border = BorderStroke(1.dp, RhTokens.Accent.copy(alpha = 0.35f)),
+                        modifier = Modifier.clickable { onOpenCopyAppLayer(curLayer.id) },
+                    ) {
+                        Text(
+                            text = "复制此层",
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = RhTokens.Accent,
+                        )
+                    }
                 }
                 Surface(
                     shape = CircleShape,
@@ -2098,6 +2205,42 @@ private fun MappingStageTab(
                         modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
                         fontSize = 12.sp,
                         color = RhTokens.InkSecondary,
+                    )
+                }
+            }
+            state.editingLayer?.let { curLayer ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp)
+                        .padding(bottom = 6.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (curLayer.passthrough) RhTokens.AccentSoft else RhTokens.SubtleFill)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                        Text(
+                            text = "在此应用暂停改键（原键直通）",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (curLayer.passthrough) RhTokens.Accent else RhTokens.InkPrimary,
+                        )
+                        Text(
+                            text = if (curLayer.passthrough) {
+                                "已开启：打开「${curLayer.appName}」时本软件不拦截任何按键，切回其他应用自动恢复。"
+                            } else {
+                                "适合自带遥控器操作的应用（如 MyDouyin、TV 版影视），开启后完全交由该应用自己处理按键。"
+                            },
+                            fontSize = 11.sp,
+                            color = RhTokens.InkSecondary,
+                            lineHeight = 15.sp,
+                        )
+                    }
+                    Switch(
+                        checked = curLayer.passthrough,
+                        onCheckedChange = { onToggleAppLayerPassthrough(curLayer.id, it) },
                     )
                 }
             }
@@ -3599,6 +3742,9 @@ private fun SettingsTab(
     state: AndroidSessionUiState,
     onToggleRemapping: (Boolean) -> Unit,
     onToggleAutoStartOnBoot: (Boolean) -> Unit,
+    onRequestShizuku: () -> Unit,
+    onOpenShizukuApp: () -> Unit,
+    onRefreshShizuku: () -> Unit,
     onToggleRoot: (Boolean) -> Unit,
     onToggleRootExclusiveGrab: (Boolean) -> Unit,
     onSetCursorSpeedLevel: (Int) -> Unit,
@@ -3909,39 +4055,143 @@ private fun SettingsTab(
             }
         }
 
-        if (state.rootAvailable || state.rootRunning) {
-            Text("高级（已检测到 Root）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = RhTokens.InkSecondary, modifier = Modifier.padding(start = 6.dp))
-            GroupedListSurface {
-                Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
-                    SettingToggleRow(
-                        title = "Root 增强模式（硬件快捷键与底层控制）",
-                        subtitle = when {
-                            state.rootRunning && state.rootUinputReady ->
-                                "已运行 · 硬件键盘快捷键已就绪（首次触发会创建虚拟键盘；若屏幕键盘被隐藏，可在系统「实体键盘」设置中打开「显示屏幕键盘」）"
-                            state.rootRunning ->
-                                "已运行 · 当前系统内核未开放虚拟键盘通道，暂仅支持底层抓键"
-                            else ->
-                                "支持遥控器发送 Ctrl+W（三星 DeX 切换）、Ctrl+C/V 等系统级键盘快捷键，开启后重启自动保持"
-                        },
-                        checked = state.rootRunning,
-                        onCheckedChange = onToggleRoot,
-                    )
-                    if (state.rootRunning || state.rootExclusiveGrabEnabled) {
-                        HorizontalDivider(color = RhTokens.Divider, thickness = 0.75.dp)
-                        SettingToggleRow(
-                            title = "底层独占抓键（拦截 Home 等特殊键）",
-                            subtitle = when {
-                                state.rootRunning && state.rootExclusiveGrabEnabled && state.rootWatchedDeviceLabel.isNotBlank() ->
-                                    "已独占接管「${state.rootWatchedDeviceLabel}」的底层按键（切换遥控器时自动跟随）"
-                                state.rootRunning && state.rootExclusiveGrabEnabled ->
-                                    "等待匹配当前遥控器（只接管当前选中的遥控器，不会误拦其他键鼠）"
-                                else ->
-                                    "按需开启：仅独占当前选中的遥控器，用于拦截系统无障碍收不到的 Home / 厂商键"
-                            },
-                            checked = state.rootExclusiveGrabEnabled,
-                            onCheckedChange = onToggleRootExclusiveGrab,
+        Text("键盘快捷键授权（免 Root / Root）", fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = RhTokens.InkSecondary, modifier = Modifier.padding(start = 6.dp))
+        GroupedListSurface {
+            Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+                val shizukuReady = state.shizukuStatus == ShizukuStatus.READY
+                val shizukuSubtitle = when (state.shizukuStatus) {
+                    ShizukuStatus.READY ->
+                        "已就绪 · ${if (state.shizukuUid == 0) "Root 模式" else "免 Root 模式"}，可直接发送 Ctrl+W（三星 DeX 切换）、Alt+Tab 等全部 104 键快捷键"
+                    ShizukuStatus.CONNECTING ->
+                        state.shizukuDetail.ifBlank { "Shizuku 已授权，正在连接快捷键注入服务…" }
+                    ShizukuStatus.PERMISSION_REQUIRED ->
+                        state.shizukuDetail.ifBlank { "Shizuku 已运行，点击右侧「一键授权」即可免 Root 发送系统级快捷键" }
+                    ShizukuStatus.NOT_RUNNING ->
+                        state.shizukuDetail.ifBlank { "已安装 Shizuku，请先在 Shizuku 内通过系统「无线调试」启动服务，再回来点刷新" }
+                    ShizukuStatus.NOT_INSTALLED ->
+                        "无需 Root 即可发送三星 DeX（Ctrl+W）等系统级快捷键；安装 Shizuku 并用系统「无线调试」启动后点击刷新即可"
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "Shizuku 授权（免 Root 推荐）",
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = RhTokens.InkPrimary,
+                        )
+                        Text(
+                            text = shizukuSubtitle,
+                            fontSize = 12.sp,
+                            color = if (shizukuReady) RhTokens.Good else RhTokens.InkSecondary,
+                            lineHeight = 17.sp,
                         )
                     }
+                    when (state.shizukuStatus) {
+                        ShizukuStatus.READY -> {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = RhTokens.GoodSoft,
+                                modifier = Modifier.clickable { onRefreshShizuku() },
+                            ) {
+                                Text(
+                                    text = "已就绪",
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = RhTokens.Good,
+                                )
+                            }
+                        }
+                        ShizukuStatus.PERMISSION_REQUIRED -> {
+                            Button(
+                                onClick = onRequestShizuku,
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = RhTokens.Accent),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text("一键授权", fontSize = 12.sp, color = Color.White)
+                            }
+                        }
+                        ShizukuStatus.CONNECTING -> {
+                            OutlinedButton(
+                                onClick = onRequestShizuku,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text("重试连接", fontSize = 12.sp, color = RhTokens.Accent)
+                            }
+                        }
+                        ShizukuStatus.NOT_RUNNING -> {
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Button(
+                                    onClick = onOpenShizukuApp,
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = RhTokens.Accent),
+                                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Text("打开 Shizuku", fontSize = 12.sp, color = Color.White)
+                                }
+                                Text(
+                                    text = "刷新状态",
+                                    fontSize = 11.sp,
+                                    color = RhTokens.Accent,
+                                    modifier = Modifier.clickable { onRefreshShizuku() },
+                                )
+                            }
+                        }
+                        ShizukuStatus.NOT_INSTALLED -> {
+                            OutlinedButton(
+                                onClick = onRefreshShizuku,
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) {
+                                Text("重新检测", fontSize = 12.sp, color = RhTokens.InkSecondary)
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = RhTokens.Divider, thickness = 0.75.dp)
+
+                SettingToggleRow(
+                    title = "Root 增强模式（可选，含底层控制）",
+                    subtitle = when {
+                        state.rootRunning && state.rootUinputReady ->
+                            "已运行 · 硬件键盘快捷键已就绪（首次触发会创建虚拟键盘；若屏幕键盘被隐藏，可在系统「实体键盘」设置中打开「显示屏幕键盘」）"
+                        state.rootRunning ->
+                            "已运行 · 当前内核未开放虚拟键盘通道，可同时使用上方 Shizuku 免 Root 发送快捷键"
+                        state.rootStatusDetail.isNotBlank() ->
+                            state.rootStatusDetail
+                        else ->
+                            "已 Root 机型可点此请求授权（支持硬件快捷键与底层独占抓键）；KernelSU / APatch 请先在对应管理器中允许本应用"
+                    },
+                    checked = state.rootRunning,
+                    onCheckedChange = onToggleRoot,
+                )
+                if (state.rootRunning || state.rootExclusiveGrabEnabled) {
+                    HorizontalDivider(color = RhTokens.Divider, thickness = 0.75.dp)
+                    SettingToggleRow(
+                        title = "底层独占抓键（拦截 Home 等特殊键）",
+                        subtitle = when {
+                            state.rootRunning && state.rootExclusiveGrabEnabled && state.rootWatchedDeviceLabel.isNotBlank() ->
+                                "已独占接管「${state.rootWatchedDeviceLabel}」的底层按键（切换遥控器时自动跟随）"
+                            state.rootRunning && state.rootExclusiveGrabEnabled ->
+                                "等待匹配当前遥控器（只接管当前选中的遥控器，不会误拦其他键鼠）"
+                            else ->
+                                "按需开启：仅独占当前选中的遥控器，用于拦截系统无障碍收不到的 Home / 厂商键"
+                        },
+                        checked = state.rootExclusiveGrabEnabled,
+                        onCheckedChange = onToggleRootExclusiveGrab,
+                    )
                 }
             }
         }

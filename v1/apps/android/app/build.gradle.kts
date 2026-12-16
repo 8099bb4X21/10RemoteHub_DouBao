@@ -12,8 +12,8 @@ android {
         applicationId = "org.remotehub.android"
         minSdk = 24
         targetSdk = 35
-        versionCode = 108
-        versionName = "1.1.2"
+        versionCode = 109
+        versionName = "1.1.3"
 
         val configuredAbis = (project.findProperty("abiFilters") as String?)
             ?.split(",")
@@ -51,6 +51,7 @@ android {
 
     buildFeatures {
         compose = true
+        aidl = true
     }
 
     packaging {
@@ -70,6 +71,8 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
 
     testImplementation("junit:junit:4.13.2")
 }

@@ -3,3 +3,8 @@
 -keepclasseswithmembernames,includedescriptorclasses class * {
     native <methods>;
 }
+
+# Keep Shizuku UserService, AIDL Binder stubs, and Shizuku SDK provider
+-keep class org.remotehub.android.shizuku.** { *; }
+-keep class rikka.shizuku.** { *; }
+-dontwarn rikka.shizuku.**

@@ -77,6 +77,10 @@ pub enum HelperEvent {
         trigger: String,
         down: bool,
     },
+    /// The receiver's own voice key report (`01 82 03`), see `SourceEvent::ReceiverVoiceKey`.
+    VoiceKey {
+        down: bool,
+    },
     VoiceStart,
     VoicePcm16k {
         bytes: Vec<u8>,
@@ -782,6 +786,9 @@ fn run_client_loop(
                                 down,
                                 raw_packet: None,
                             });
+                        }
+                        HelperEvent::VoiceKey { down } => {
+                            on_event(SourceEvent::ReceiverVoiceKey { down });
                         }
                         HelperEvent::VoiceStart => {
                             decoder.reset();

@@ -16,6 +16,31 @@ pub const MIC_DEVICE_UID: &str = "RemoteHubAudioDevice_UID";
 /// waiting 340 ms after switching the default input prevents mid-utterance capture restarts.
 pub const MAC_POST_SWITCH_TRIGGER_DELAY_MS: u64 = 340;
 
+/// True when a macOS CoreAudio `kAudioDevicePropertyModelUID` string (e.g.
+/// `"Mic Device:1915:1025"`) belongs to the USB device with `(vendor, product)`.
+pub fn model_uid_matches_vid_pid(model_uid: &str, vendor: u16, product: u16) -> bool {
+    if vendor == 0 && product == 0 {
+        return false;
+    }
+    let suffix = format!(":{vendor:04X}:{product:04X}");
+    let up = model_uid.trim().to_ascii_uppercase();
+    up.ends_with(&suffix)
+}
+
+/// Read-only probe: true when macOS currently exposes an active standard USB audio input device
+/// (UAC microphone) belonging to `(vendor, product)`.
+pub fn has_usb_audio_mic_for_vid_pid(vendor: u16, product: u16) -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        native::find_usb_audio_mic_for_vid_pid(vendor, product).is_some()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (vendor, product);
+        false
+    }
+}
+
 /// Scale signed 16-bit little-endian PCM by `gain_db` with safe saturation.
 pub fn apply_gain_pcm16_le(pcm: &[u8], gain_db: f32) -> Vec<u8> {
     if (gain_db - 0.0).abs() < 0.05 {
@@ -48,6 +73,7 @@ mod native {
     const K_AUDIO_HARDWARE_PROPERTY_DEFAULT_INPUT_DEVICE: u32 = u32::from_be_bytes(*b"dIn ");
     const K_AUDIO_DEVICE_PROPERTY_DEVICE_NAME_CFSTRING: u32 = u32::from_be_bytes(*b"lnam");
     const K_AUDIO_DEVICE_PROPERTY_DEVICE_UID: u32 = u32::from_be_bytes(*b"uid ");
+    const K_AUDIO_DEVICE_PROPERTY_MODEL_UID: u32 = u32::from_be_bytes(*b"muid");
     const K_AUDIO_OBJECT_PROPERTY_SCOPE_GLOBAL: u32 = u32::from_be_bytes(*b"glob");
     const K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN: u32 = 0;
 
@@ -267,6 +293,7 @@ mod native {
     }
 
     const K_AUDIO_DEVICE_PROPERTY_STREAM_CONFIGURATION: u32 = u32::from_be_bytes(*b"slay");
+    const K_AUDIO_DEVICE_PROPERTY_SCOPE_INPUT: u32 = u32::from_be_bytes(*b"inpt");
     const K_AUDIO_DEVICE_PROPERTY_SCOPE_OUTPUT: u32 = u32::from_be_bytes(*b"outp");
 
     #[repr(C)]
@@ -276,10 +303,10 @@ mod native {
         data: *mut c_void,
     }
 
-    fn device_has_output_streams(dev: AudioDeviceID) -> bool {
+    fn device_has_streams_in_scope(dev: AudioDeviceID, scope: u32) -> bool {
         let addr = AudioObjectPropertyAddress {
             selector: K_AUDIO_DEVICE_PROPERTY_STREAM_CONFIGURATION,
-            scope: K_AUDIO_DEVICE_PROPERTY_SCOPE_OUTPUT,
+            scope,
             element: K_AUDIO_OBJECT_PROPERTY_ELEMENT_MAIN,
         };
         let mut sz = 0u32;
@@ -318,6 +345,40 @@ mod native {
             }
         }
         false
+    }
+
+    fn device_has_output_streams(dev: AudioDeviceID) -> bool {
+        device_has_streams_in_scope(dev, K_AUDIO_DEVICE_PROPERTY_SCOPE_OUTPUT)
+    }
+
+    fn device_has_input_streams(dev: AudioDeviceID) -> bool {
+        device_has_streams_in_scope(dev, K_AUDIO_DEVICE_PROPERTY_SCOPE_INPUT)
+    }
+
+    /// Find an active standard USB Audio Class (UAC) microphone matching `(vendor, product)`.
+    pub fn find_usb_audio_mic_for_vid_pid(
+        vendor: u16,
+        product: u16,
+    ) -> Option<(AudioDeviceID, String, String)> {
+        if vendor == 0 && product == 0 {
+            return None;
+        }
+        for dev in list_devices() {
+            if !device_has_input_streams(dev) {
+                continue;
+            }
+            let Some(model_uid) = device_cfstring_prop(dev, K_AUDIO_DEVICE_PROPERTY_MODEL_UID) else {
+                continue;
+            };
+            if model_uid_matches_vid_pid(&model_uid, vendor, product) {
+                let uid = device_cfstring_prop(dev, K_AUDIO_DEVICE_PROPERTY_DEVICE_UID)
+                    .unwrap_or_else(|| model_uid.clone());
+                let name = device_cfstring_prop(dev, K_AUDIO_DEVICE_PROPERTY_DEVICE_NAME_CFSTRING)
+                    .unwrap_or_else(|| uid.clone());
+                return Some((dev, uid, name));
+            }
+        }
+        None
     }
 
     pub fn list_output_devices() -> Vec<remotehub_runtime::AudioOutputDeviceInfo> {
@@ -621,6 +682,51 @@ mod native {
             })
         }
 
+        /// Switch system default input temporarily to a remote's own standard USB microphone
+        /// without starting any AudioQueue playback or requiring `RemoteHubAudio.driver`.
+        pub fn start_usb_mic(
+            vendor: u16,
+            product: u16,
+            switch_default_input: bool,
+        ) -> Result<Self, (String, Option<(AudioDeviceID, AudioDeviceID)>)> {
+            let Some((mic_id, _uid, _name)) = find_usb_audio_mic_for_vid_pid(vendor, product) else {
+                return Err((
+                    format!(
+                        "未找到遥控器（{vendor:04X}:{product:04X}）对应的 USB 麦克风，请确认接收器已插稳。"
+                    ),
+                    None,
+                ));
+            };
+            let mut previous_input = None;
+            let mut post_switch_delay_ms = 0;
+            if switch_default_input {
+                if let Some(prev) = get_default_input() {
+                    if prev != mic_id {
+                        if set_default_input(mic_id) {
+                            previous_input = Some(prev);
+                            post_switch_delay_ms = MAC_POST_SWITCH_TRIGGER_DELAY_MS;
+                        } else {
+                            return Err((
+                                "无法临时切换系统默认输入到遥控器的 USB 麦克风，请在系统「声音 → 输入」中检查。".into(),
+                                None,
+                            ));
+                        }
+                    }
+                }
+            }
+            Ok(Self {
+                queue: ptr::null_mut(),
+                ring: Arc::new(RingState {
+                    pcm: Mutex::new(VecDeque::new()),
+                }),
+                raw_ring_ptr: ptr::null(),
+                mic_id,
+                previous_input,
+                gain_db: 0.0,
+                post_switch_delay_ms,
+            })
+        }
+
         /// Push PCM into ring buffer; returns `true` when delivered without overflow, `false` when queued audio was dropped.
         pub fn feed(&self, pcm: &[u8]) -> bool {
             let scaled = apply_gain_pcm16_le(pcm, self.gain_db);
@@ -793,6 +899,53 @@ impl MacAudioBridge {
         }
     }
 
+    pub fn has_usb_audio_mic(&self, vendor: u16, product: u16) -> bool {
+        has_usb_audio_mic_for_vid_pid(vendor, product)
+    }
+
+    pub fn start_usb_mic(
+        &self,
+        vendor: u16,
+        product: u16,
+        switch_default_input: bool,
+    ) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        {
+            let mut guard = self.active.lock().unwrap();
+            let mut pending = self.pending_restore.lock().unwrap();
+            if let Some(mut prev) = guard.take() {
+                if prev.stop_checked().is_err() {
+                    if let Some(pair) = prev.take_pending_restore() {
+                        pending.get_or_insert(pair);
+                    }
+                }
+            }
+            if let Some((mic_id, orig_prev)) = *pending {
+                if native::restore_pending_default_input(mic_id, orig_prev).is_ok() {
+                    *pending = None;
+                }
+            }
+            let effective_switch = switch_default_input && pending.is_none();
+            match native::LiveStream::start_usb_mic(vendor, product, effective_switch) {
+                Ok(stream) => {
+                    *guard = Some(stream);
+                    Ok(())
+                }
+                Err((msg, un_restored)) => {
+                    if let Some(pair) = un_restored {
+                        pending.get_or_insert(pair);
+                    }
+                    Err(msg)
+                }
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = (vendor, product, switch_default_input);
+            Err("当前平台暂不支持标准 USB 麦克风自动切换".into())
+        }
+    }
+
     pub fn start(&self, gain_db: f32, switch_default_input: bool) -> Result<(), String> {
         self.start_with_device(gain_db, switch_default_input, None)
     }
@@ -930,5 +1083,19 @@ impl MacAudioBridge {
 impl Drop for MacAudioBridge {
     fn drop(&mut self) {
         let _ = self.stop_checked();
+    }
+}
+
+#[cfg(test)]
+mod usb_mic_tests {
+    use super::model_uid_matches_vid_pid;
+
+    #[test]
+    fn coreaudio_model_uid_matches_usb_vid_pid_case_insensitively() {
+        assert!(model_uid_matches_vid_pid("Mic Device:1915:1025", 0x1915, 0x1025));
+        assert!(model_uid_matches_vid_pid("mic device:1915:1025", 0x1915, 0x1025));
+        assert!(!model_uid_matches_vid_pid("DJI MIC MINI:2CA3:4011", 0x1915, 0x1025));
+        assert!(!model_uid_matches_vid_pid("RemoteHubAudioDevice_ModelUID", 0x1915, 0x1025));
+        assert!(!model_uid_matches_vid_pid("Mic Device:0000:0000", 0, 0));
     }
 }

@@ -13,7 +13,7 @@ import {
 } from "../presentation";
 import { useI18n } from "../i18n";
 import { localizeBackendMessage, localizeCommonActionName } from "../i18n/backend";
-import type { ActionData, CommonActionEntry, GridCellData, MacroStepData } from "../types";
+import type { ActionData, AppLayerData, CommonActionEntry, GridCellData, MacroStepData } from "../types";
 
 type SubActionMode =
   | "none"
@@ -694,17 +694,30 @@ export function MacroEditorModal({
 
 export function AddLayerModal({
   platform,
+  existingLayers = [],
+  initialCopyFromLayerId = "",
   onClose,
   onCreate,
 }: {
   platform: string;
+  existingLayers?: AppLayerData[];
+  initialCopyFromLayerId?: string;
   onClose: () => void;
-  onCreate: (appId: string, name: string) => void;
+  onCreate: (appId: string, name: string, copyFromLayerId?: string) => void;
 }) {
-  const { tr } = useI18n();
+  const { tr, tf } = useI18n();
   const [appId, setAppId] = useState("");
   const [name, setName] = useState("");
+  const [copyFromLayerId, setCopyFromLayerId] = useState(initialCopyFromLayerId);
   const [probing, setProbing] = useState(false);
+
+  const isDuplicateMode = Boolean(initialCopyFromLayerId);
+  const selectedSource = existingLayers.find((l) => l.id === copyFromLayerId);
+  const normalizedTarget = appId.trim().toLowerCase();
+  const duplicateExisting = Boolean(
+    normalizedTarget &&
+      existingLayers.some((l) => l.app_id.trim().toLowerCase() === normalizedTarget)
+  );
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -737,21 +750,35 @@ export function AddLayerModal({
       className="rh-modal-backdrop"
       role="dialog"
       aria-modal="true"
-      aria-label={tr("新建应用覆盖层", "New App Override Layer")}
+      aria-label={
+        isDuplicateMode
+          ? tr("复制应用覆盖层", "Duplicate App Override Layer")
+          : tr("新建应用覆盖层", "New App Override Layer")
+      }
     >
       <div className="rh-modal-card" style={{ width: "min(460px, 92vw)" }}>
         <div className="rh-modal-head">
-          <h3 className="rh-modal-title">{tr("新建应用覆盖层", "New App Override Layer")}</h3>
+          <h3 className="rh-modal-title">
+            {isDuplicateMode
+              ? tr("复制应用覆盖层", "Duplicate App Override Layer")
+              : tr("新建应用覆盖层", "New App Override Layer")}
+          </h3>
           <button type="button" className="rh-btn is-sm" onClick={onClose}>
             {tr("关闭", "Close")}
           </button>
         </div>
 
         <p className="rh-card-caption">
-          {tr(
-            "为指定软件创建专属按键覆盖层；未重定义的按键自动继承全局默认。点「2.5 秒后抓取」后切到目标软件窗口即可自动读取。",
-            'Create app-specific key overrides; unassigned keys inherit the Global Default. Click "Capture in 2.5s" and switch to the target app to fill automatically.'
-          )}
+          {selectedSource
+            ? tf(
+                "将完整复制「{src}」的 {n} 个定制按键到新应用层；复制后两个应用各自独立微调，互不影响。点「2.5 秒后抓取」后切到目标软件窗口即可自动读取。",
+                'Copies all {n} custom button override(s) from "{src}" into the new layer; both layers remain independent afterward. Click "Capture in 2.5s" and switch to the target app.',
+                { src: selectedSource.name, n: Object.keys(selectedSource.overrides).length }
+              )
+            : tr(
+                "为指定软件创建专属按键覆盖层；未重定义的按键自动继承全局默认。点「2.5 秒后抓取」后切到目标软件窗口即可自动读取。",
+                'Create app-specific key overrides; unassigned keys inherit the Global Default. Click "Capture in 2.5s" and switch to the target app to fill automatically.'
+              )}
         </p>
 
         <div className="rh-field-stack">
@@ -782,6 +809,11 @@ export function AddLayerModal({
                 : tr("2.5 秒后抓取", "Capture in 2.5s")}
             </button>
           </div>
+          {duplicateExisting && (
+            <p className="rh-card-caption" style={{ color: "var(--rh-danger, #dc2626)", marginTop: 4 }}>
+              {tr("该应用已经创建过应用层，请先切换为其他目标应用。", "An app layer for this identifier already exists.")}
+            </p>
+          )}
         </div>
 
         <div className="rh-field-stack">
@@ -798,6 +830,33 @@ export function AddLayerModal({
           />
         </div>
 
+        {existingLayers.length > 0 && (
+          <div className="rh-field-stack">
+            <label className="rh-field-label" htmlFor="rh-layer-copy-from">
+              {tr("初始按键设置", "Initial Key Overrides")}
+            </label>
+            <select
+              id="rh-layer-copy-from"
+              className="rh-select"
+              value={copyFromLayerId}
+              onChange={(e) => setCopyFromLayerId(e.target.value)}
+            >
+              <option value="">{tr("空白（未改的键继承全局默认）", "Blank (inherit Global Default)")}</option>
+              {existingLayers.map((layer) => {
+                const count = Object.keys(layer.overrides).length;
+                return (
+                  <option key={layer.id} value={layer.id}>
+                    {tf("复制「{name}」（{n} 键）", 'Copy from "{name}" ({n} keys)', {
+                      name: layer.name,
+                      n: count,
+                    })}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+        )}
+
         <div className="rh-modal-footer">
           <span />
           <div className="rh-modal-footer-right">
@@ -807,10 +866,12 @@ export function AddLayerModal({
             <button
               type="button"
               className="rh-btn is-primary"
-              disabled={!appId.trim()}
-              onClick={() => onCreate(appId.trim(), name.trim() || appId.trim())}
+              disabled={!appId.trim() || duplicateExisting}
+              onClick={() =>
+                onCreate(appId.trim(), name.trim() || appId.trim(), copyFromLayerId || undefined)
+              }
             >
-              {tr("创建应用层", "Create Layer")}
+              {selectedSource ? tr("复制并创建", "Duplicate & Create") : tr("创建应用层", "Create Layer")}
             </button>
           </div>
         </div>

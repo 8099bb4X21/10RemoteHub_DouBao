@@ -225,7 +225,7 @@ fn active_voice_target(eng: &RuntimeEngine) -> VoiceTarget {
     match eng.library.active_remote().and_then(|r| r.voice_protocol) {
         Some(VoiceProtocolId::Usb04160602) => VoiceTarget::Usb0416,
         Some(VoiceProtocolId::Fiber0d | VoiceProtocolId::AtvVoice | VoiceProtocolId::HidMsbc) => VoiceTarget::Ble,
-        None => VoiceTarget::None,
+        Some(VoiceProtocolId::UsbAudioMic) | None => VoiceTarget::None,
     }
 }
 
@@ -1353,10 +1353,16 @@ fn reveal_path(path: &std::path::Path) {
 /// audio, no typed or recognised text). Returns its path.
 #[tauri::command(async)]
 fn export_logs(app: AppHandle, state: State<'_, LiveRuntime>) -> Result<String, String> {
+    let text = log_report(state, "10RemoteHub 诊断日志", String::new());
+    save_report(&app, "日志", &text)
+}
+
+/// Diagnostics and the tail of every log under `title`, with `extra` (already headed) in between.
+fn log_report(state: State<'_, LiveRuntime>, title: &str, extra: String) -> String {
     const TAIL_BYTES: u64 = 256 * 1024;
     let bundle = get_diagnostics_bundle(state);
     let mut text = format!(
-        "10RemoteHub 诊断日志\n版本 {}  平台 {}  导出时间（Unix）{}\n内容：诊断状态与各日志末尾，不含录音、输入或识别出的文字。\n\n== 诊断状态 ==\n{}\n",
+        "{title}\n版本 {}  平台 {}  导出时间（Unix）{}\n内容：诊断状态与各日志末尾，不含录音、输入或识别出的文字。\n\n{extra}== 诊断状态 ==\n{}\n",
         bundle.version,
         bundle.platform,
         unix_timestamp_now(),
@@ -1378,15 +1384,62 @@ fn export_logs(app: AppHandle, state: State<'_, LiveRuntime>) -> Result<String, 
         text.push_str(&format!("\n== {}（末尾 {} 字节）==\n", path.display(), bytes.len() - start));
         text.push_str(&String::from_utf8_lossy(&bytes[start..]));
     }
+    text
+}
+
+/// Save a report as `10RemoteHub-<kind>-<time>.txt` on the desktop and show it; returns its path.
+fn save_report(app: &AppHandle, kind: &str, text: &str) -> Result<String, String> {
     let dir = app
         .path()
         .desktop_dir()
         .or_else(|_| app.path().download_dir())
         .map_err(|e| format!("找不到桌面文件夹：{e}"))?;
-    let path = dir.join(format!("10RemoteHub-日志-{}.txt", unix_timestamp_now()));
+    let path = dir.join(format!("10RemoteHub-{kind}-{}.txt", unix_timestamp_now()));
     std::fs::write(&path, text).map_err(|e| format!("保存日志失败：{e}"))?;
     reveal_path(&path);
     Ok(path.display().to_string())
+}
+
+#[derive(Serialize)]
+struct SignalRecordingProgress {
+    elapsed_ms: u64,
+    lines: usize,
+}
+
+/// 「录一段给开发者」: start recording what the remotes send (keys and their raw bytes, voice
+/// stream events; audio only counted).
+#[tauri::command(async)]
+fn start_signal_recording(state: State<'_, LiveRuntime>) {
+    let now_ms = state.epoch.elapsed().as_millis() as u64;
+    state.engine.lock_ok().start_signal_recording(now_ms);
+}
+
+#[tauri::command(async)]
+fn signal_recording_progress(state: State<'_, LiveRuntime>) -> Option<SignalRecordingProgress> {
+    let now_ms = state.epoch.elapsed().as_millis() as u64;
+    state
+        .engine
+        .lock_ok()
+        .signal_recording_progress(now_ms)
+        .map(|(elapsed_ms, lines)| SignalRecordingProgress { elapsed_ms, lines })
+}
+
+/// Stop recording; `save` writes the recording plus the usual log report to the desktop and
+/// returns its path, otherwise it is discarded.
+#[tauri::command(async)]
+fn finish_signal_recording(
+    app: AppHandle,
+    state: State<'_, LiveRuntime>,
+    save: bool,
+) -> Result<Option<String>, String> {
+    let now_ms = state.epoch.elapsed().as_millis() as u64;
+    let lines = state.engine.lock_ok().finish_signal_recording(now_ms);
+    let Some(lines) = lines.filter(|_| save) else {
+        return Ok(None);
+    };
+    let recorded = format!("== 录下的遥控器信号（{} 行）==\n{}\n\n", lines.len(), lines.join("\n"));
+    let text = log_report(state, "10RemoteHub 按键录制", recorded);
+    save_report(&app, "按键录制", &text).map(Some)
 }
 
 /// 「打开日志位置」.
@@ -2105,13 +2158,16 @@ fn get_source_status(state: State<'_, LiveRuntime>) -> remotehub_core::source::S
 /// 「重新检测」: re-arm exactly one receiver connection attempt. Collectors never retry a failed
 /// session by themselves (each attempt detaches/re-attaches the receiver's kernel HID driver).
 #[tauri::command(async)]
-fn retry_connection(state: State<'_, LiveRuntime>) {
+fn retry_connection(app: AppHandle, state: State<'_, LiveRuntime>) {
     #[cfg(target_os = "macos")]
     if let Some(mh) = state.mac_helper.lock_ok().as_ref() {
         mh.request_retry();
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = &state;
+    let notes = state
+        .engine
+        .lock_ok()
+        .refresh_status(state.platform.as_ref());
+    dispatch_notifications_sync(&app, notes);
 }
 
 #[tauri::command(async)]
@@ -3562,6 +3618,70 @@ fn uninstall_key_topup() -> Result<String, String> {
     }
 }
 
+#[derive(Debug, Clone, Default, serde::Serialize)]
+struct VirtualKeyboardStatus {
+    supported: bool,
+    package_present: bool,
+    driver_installed: bool,
+    service_running: bool,
+    ready: bool,
+}
+
+#[tauri::command(async)]
+fn virtual_keyboard_status() -> VirtualKeyboardStatus {
+    #[cfg(target_os = "windows")]
+    {
+        let st = remotehub_hal_windows::winuhid_state();
+        VirtualKeyboardStatus {
+            supported: st.supported,
+            package_present: st.package_present,
+            driver_installed: st.driver_installed,
+            service_running: st.service_running,
+            ready: st.ready,
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        VirtualKeyboardStatus::default()
+    }
+}
+
+/// Install the optional WinUHid UMDF virtual keyboard driver & service (Windows, UAC, no reboot).
+#[tauri::command(async)]
+fn install_virtual_keyboard() -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let v = run_keytap_helper("--install-winuhid", "安装驱动级虚拟键盘")?;
+        remotehub_hal_windows::invalidate_client_cache();
+        return Ok(v["message"]
+            .as_str()
+            .unwrap_or("驱动级虚拟键盘已安装并就绪（无需重启）。")
+            .to_string());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("仅 Windows 需要驱动级虚拟键盘".into())
+    }
+}
+
+/// Remove the optional WinUHid UMDF virtual keyboard driver & service (Windows, UAC).
+#[tauri::command(async)]
+fn uninstall_virtual_keyboard() -> Result<String, String> {
+    #[cfg(target_os = "windows")]
+    {
+        let v = run_keytap_helper("--uninstall-winuhid", "移除驱动级虚拟键盘")?;
+        remotehub_hal_windows::invalidate_client_cache();
+        return Ok(v["message"]
+            .as_str()
+            .unwrap_or("已移除驱动级虚拟键盘。")
+            .to_string());
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        Err("仅 Windows 使用驱动级虚拟键盘".into())
+    }
+}
+
 /// System Settings → General → Device Management (install or remove the 补键组件).
 #[tauri::command(async)]
 fn open_profiles_settings() -> Result<(), String> {
@@ -3929,6 +4049,7 @@ fn run_desktop(config_dir_override: Option<PathBuf>, start_hidden: bool, _mappin
     };
 
     let mut engine = RuntimeEngine::new(config_dir.clone(), None);
+    let _ = engine.refresh_status(platform.as_ref());
     engine.diagnostics.push(DiagnosticEvent::AppStarted {
         version: env!("CARGO_PKG_VERSION").to_string(),
         platform: platform.platform_name().to_string(),
@@ -4716,6 +4837,9 @@ fn run_desktop(config_dir_override: Option<PathBuf>, start_hidden: bool, _mappin
             stop_wav_test,
             check_virtual_mic,
             export_logs,
+            start_signal_recording,
+            signal_recording_progress,
+            finish_signal_recording,
             open_logs_dir,
             set_voice_take_recording,
             voice_take_recording,
@@ -4753,6 +4877,9 @@ fn run_desktop(config_dir_override: Option<PathBuf>, start_hidden: bool, _mappin
             key_topup_status,
             install_key_topup,
             uninstall_key_topup,
+            virtual_keyboard_status,
+            install_virtual_keyboard,
+            uninstall_virtual_keyboard,
             open_profiles_settings,
             install_virtual_mic,
             get_autostart,

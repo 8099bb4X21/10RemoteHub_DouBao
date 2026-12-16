@@ -316,7 +316,7 @@ export function HudOverlay({
             <span className={`hud-voice-dot ${hud.remote_mic ? "is-remote" : "is-pc"}`} />
             <strong>{localizeVoiceHudLabel(hud.label)}</strong>
           </div>
-          {hud.remote_mic && (
+          {(hud.show_meter ?? hud.remote_mic) && (
             <div className="hud-voice-meter" aria-hidden="true">
               <div
                 className="hud-voice-meter-fill"

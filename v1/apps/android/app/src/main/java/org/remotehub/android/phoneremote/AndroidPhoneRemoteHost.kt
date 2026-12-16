@@ -70,7 +70,15 @@ class AndroidPhoneRemoteHost(
         Result.failure(UnsupportedOperationException("未绑定保存按键"))
     },
     private val onWebDeleteBinding: (remoteId: String, bindingId: String) -> Boolean = { _, _ -> false },
-    private val onWebSaveAppLayer: (remoteId: String, packageName: String, appName: String, enabled: Boolean) -> Result<Map<String, Any?>> = { _, _, _, _ ->
+    private val onWebSaveAppLayer: (
+        remoteId: String,
+        packageName: String,
+        appName: String,
+        enabled: Boolean,
+        passthrough: Boolean?,
+        copyFromLayerId: String,
+        overwrite: Boolean,
+    ) -> Result<Map<String, Any?>> = { _, _, _, _, _, _, _ ->
         Result.failure(UnsupportedOperationException("未绑定应用层"))
     },
     private val onWebDeleteAppLayer: (remoteId: String, layerId: String) -> Boolean = { _, _ -> false },
@@ -545,8 +553,16 @@ class AndroidPhoneRemoteHost(
     override fun webDeleteBinding(remoteId: String, bindingId: String): Boolean =
         onWebDeleteBinding(remoteId, bindingId)
 
-    override fun webSaveAppLayer(remoteId: String, packageName: String, appName: String, enabled: Boolean): Result<Map<String, Any?>> =
-        onWebSaveAppLayer(remoteId, packageName, appName, enabled)
+    override fun webSaveAppLayer(
+        remoteId: String,
+        packageName: String,
+        appName: String,
+        enabled: Boolean,
+        passthrough: Boolean?,
+        copyFromLayerId: String,
+        overwrite: Boolean,
+    ): Result<Map<String, Any?>> =
+        onWebSaveAppLayer(remoteId, packageName, appName, enabled, passthrough, copyFromLayerId, overwrite)
 
     override fun webDeleteAppLayer(remoteId: String, layerId: String): Boolean =
         onWebDeleteAppLayer(remoteId, layerId)

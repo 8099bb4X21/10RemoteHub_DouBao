@@ -122,6 +122,8 @@ const EXACT_MESSAGES_EN: Record<string, string> = {
   "这只遥控器不支持遥控器麦克风": "This remote does not support a built-in remote microphone.",
   "虚拟麦克风尚未就绪，请在「语音」页检查虚拟麦克风或改选「用电脑麦克风」。": "Virtual microphone is not ready — check Voice settings or switch to Computer Microphone.",
   "遥控器语音采集通道暂未就绪，请检查接收器连接或改选「用电脑麦克风」。": "Remote voice channel is not ready — check receiver connection or switch to Computer Microphone.",
+  "按住语音键期间没有收到遥控器的声音。有一批接收器要松开语音键后才开始传声音，用不了「按住说话」：请到语音设置把录音方式改成「按一下开始，再按结束」再试。":
+    "No remote audio arrived while the voice key was held. Some receivers only send audio after the key is released, so Hold to Talk cannot work with them: switch the recording mode to Press to Toggle in voice settings.",
   "遥控器麦克风接口（MI_03）暂未打开，按键仍可正常使用。": "Remote microphone interface (MI_03) is not open yet; remote buttons still work normally.",
 };
 

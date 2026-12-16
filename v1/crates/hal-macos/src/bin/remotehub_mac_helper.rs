@@ -204,6 +204,9 @@ mod daemon {
             "audio" => Some(HelperEvent::Audio {
                 hex: v.get("hex")?.as_str()?.to_string(),
             }),
+            "voice_key" => Some(HelperEvent::VoiceKey {
+                down: v.get("down")?.as_bool()?,
+            }),
             "start" => Some(HelperEvent::VoiceStart),
             "end" => Some(HelperEvent::VoiceEnd),
             "error" | "warning" => Some(HelperEvent::Error {
