@@ -99,7 +99,7 @@ mod native {
         Ctl(u64, Vec<u8>),
         Audio(u64, Vec<u8>),
         SetVoice(bool),
-        SetModes { toggle: bool, use_remote_mic: bool },
+        SetModes { toggle: bool, use_remote_mic: bool, hardware_voice_key: bool },
         SetWanted(Option<(u16, u16)>),
         Enable(bool),
         RequeryCaps,
@@ -373,6 +373,7 @@ mod native {
             let step = match rx.recv_timeout(wait) {
                 Ok(Cmd::Ctl(g, bytes)) if open_link.as_ref().is_some_and(|l| l.generation == g) => {
                     diag(&format!("ctl {}", hex(&bytes)));
+                    remotehub_core::bt_trace_event!("atv_ctl", "hex={}", hex(&bytes));
                     link.on_ctl(&bytes)
                 }
                 Ok(Cmd::Audio(g, bytes)) if open_link.as_ref().is_some_and(|l| l.generation == g) => {
@@ -388,7 +389,12 @@ mod native {
                 Ok(Cmd::SetModes {
                     toggle,
                     use_remote_mic,
-                }) => link.set_modes(toggle, use_remote_mic),
+                    hardware_voice_key,
+                }) => {
+                    let step = link.set_modes(toggle, use_remote_mic);
+                    link.set_hardware_voice_key(hardware_voice_key);
+                    step
+                }
                 Ok(Cmd::SetWanted(wanted)) => link.set_wanted(wanted),
                 Ok(Cmd::RequeryCaps) => link.requery_caps(),
                 Ok(Cmd::Enable(on)) => {
@@ -501,6 +507,7 @@ mod native {
                 if let Some(l) = &open_link {
                     for w in &step.writes {
                         diag(&format!("tx {}", hex(w)));
+                        remotehub_core::bt_trace_event!("atv_tx", "hex={}", hex(w));
                         l.write(w);
                     }
                 }
@@ -548,10 +555,11 @@ mod native {
             let _ = self.tx.send(Cmd::SetVoice(active));
         }
 
-        pub fn set_modes(&self, toggle: bool, use_remote_mic: bool) {
+        pub fn set_modes(&self, toggle: bool, use_remote_mic: bool, hardware_voice_key: bool) {
             let _ = self.tx.send(Cmd::SetModes {
                 toggle,
                 use_remote_mic,
+                hardware_voice_key,
             });
         }
 
@@ -595,8 +603,9 @@ mod native {
             let _ = self.tx.send(Cmd::SetVoice(active));
         }
 
-        pub fn set_modes(&self, toggle: bool, use_remote_mic: bool) {
-            self.voice_handle().set_modes(toggle, use_remote_mic);
+        pub fn set_modes(&self, toggle: bool, use_remote_mic: bool, hardware_voice_key: bool) {
+            self.voice_handle()
+                .set_modes(toggle, use_remote_mic, hardware_voice_key);
         }
 
         pub fn set_enabled(&self, enabled: bool) {

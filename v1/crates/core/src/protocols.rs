@@ -1246,6 +1246,9 @@ pub struct AtvVoiceSession {
     pub active: bool,
     pub ending: bool,
     pub toggle_mode: bool,
+    /// 遥控器自己的语音键是否允许开麦：关掉后硬件 `08` 不再换回 MIC_OPEN，遥控器不会推流，
+    /// 按键可以作为普通功能键使用；主机主动开麦（按键映射到「语音」）不受它影响。
+    hardware_voice_key_enabled: bool,
     /// ADPCM nibble order: `ARN9` firmware packs the low nibble first (read from its Device
     /// Information model number); Google's remote packs the high nibble first.
     pub low_nibble_first: bool,
@@ -1287,6 +1290,7 @@ impl AtvVoiceSession {
             active: false,
             ending: false,
             toggle_mode: false,
+            hardware_voice_key_enabled: true,
             low_nibble_first: false,
             awaiting_audio_start: false,
             buf: Vec::new(),
@@ -1314,6 +1318,48 @@ impl AtvVoiceSession {
 
     pub fn set_toggle_mode(&mut self, toggle: bool) {
         self.toggle_mode = toggle;
+    }
+
+    /// 遥控器自己的语音键是否允许开麦（关掉后硬件 `08` 不再换回 MIC_OPEN，遥控器不会推流）。
+    pub fn set_hardware_voice_key_enabled(&mut self, enabled: bool) {
+        self.hardware_voice_key_enabled = enabled;
+    }
+
+    /// 主机主动开麦（运行时把某个按键映射成「语音」时请求），不受硬件语音键开关限制。
+    pub fn host_open(&mut self) -> ReportEvents {
+        if !self.use_remote_mic {
+            return ReportEvents::default();
+        }
+        self.start_search()
+    }
+
+    fn start_search(&mut self) -> ReportEvents {
+        if self
+            .search_follows_at
+            .take()
+            .is_some_and(|at| self.now_ms.saturating_sub(at) <= ATV_SEARCH_FOLLOW_MS)
+        {
+            return ReportEvents::default();
+        }
+        if self.toggle_mode && self.active {
+            return self.stop_voice();
+        }
+        let cmd = self.mic_open_command();
+        if self.active {
+            return ReportEvents {
+                commands: vec![cmd],
+                ..Default::default()
+            };
+        }
+        self.reset_stream();
+        self.active = true;
+        self.ending = false;
+        self.awaiting_audio_start = true;
+        ReportEvents {
+            voice: Some(true),
+            commands: vec![cmd],
+            ..Default::default()
+        }
     }
 
     /// Stream id of the take in progress (v1.0), if the remote named one.
@@ -1402,32 +1448,12 @@ impl AtvVoiceSession {
                 if !self.use_remote_mic {
                     return ReportEvents::default();
                 }
-                if self
-                    .search_follows_at
-                    .take()
-                    .is_some_and(|at| self.now_ms.saturating_sub(at) <= ATV_SEARCH_FOLLOW_MS)
-                {
+                if !self.hardware_voice_key_enabled {
+                    // 语音键已改作其它功能：不答应硬件开麦，遥控器就不会推流，
+                    // HID 语音键照常作为普通按键上报。
                     return ReportEvents::default();
                 }
-                if self.toggle_mode && self.active {
-                    return self.stop_voice();
-                }
-                let cmd = self.mic_open_command();
-                if self.active {
-                    return ReportEvents {
-                        commands: vec![cmd],
-                        ..Default::default()
-                    };
-                }
-                self.reset_stream();
-                self.active = true;
-                self.ending = false;
-                self.awaiting_audio_start = true;
-                ReportEvents {
-                    voice: Some(true),
-                    commands: vec![cmd],
-                    ..Default::default()
-                }
+                self.start_search()
             }
             CTL_AUDIO_START => {
                 // v1.0 AUDIO_START is `04 <reason> <codec> <stream id>`.
@@ -1437,6 +1463,17 @@ impl AtvVoiceSession {
                 }
                 if !self.use_remote_mic {
                     return ReportEvents::default();
+                }
+                if !self.hardware_voice_key_enabled && !self.active {
+                    // 语音键已改作其它功能，遥控器却自己开了流：不接受，立刻按 stream id 关掉。
+                    return ReportEvents {
+                        commands: id
+                            .filter(|_| self.is_v1())
+                            .map(Self::close_command)
+                            .into_iter()
+                            .collect(),
+                        ..Default::default()
+                    };
                 }
                 if self.is_v1() && data.len() >= 4 {
                     if u16::from(data[2]) == CODEC_ADPCM_16K {
@@ -2281,6 +2318,38 @@ mod round1_voice_toggle_tests {
         let stop = s.on_ctl(&[0x00, 0x02]);
         assert_eq!(stop.voice, Some(false));
         assert_eq!(stop.commands, vec![vec![TX_MIC_CLOSE, 0x32]]);
+    }
+
+    #[test]
+    fn atv_hardware_voice_key_gate_blocks_press_open_but_allows_host_open() {
+        let mut s = google_session(false);
+        s.set_hardware_voice_key_enabled(false);
+
+        // 遥键改作其它功能：遥控器自己按下不再换回 MIC_OPEN，也不产生会话。
+        let press = s.on_ctl(&[CTL_START_SEARCH]);
+        assert!(press.voice.is_none());
+        assert!(press.commands.is_empty());
+        assert!(!s.active);
+
+        // 遥控器硬要推流（04）：按 stream id 立刻关掉，不当成一次录音。
+        let stray = s.on_ctl(&[0x04, 0x03, 0x02, 0x33]);
+        assert!(stray.voice.is_none());
+        assert_eq!(stray.commands, vec![vec![TX_MIC_CLOSE, 0x33]]);
+        assert!(!s.active);
+
+        // 主机主动开麦（按键映射成「语音」）：照常发 MIC_OPEN 并进入会话。
+        let host = s.host_open();
+        assert_eq!(host.voice, Some(true));
+        assert_eq!(host.commands, vec![vec![TX_MIC_OPEN, 0x00]]);
+        assert!(s.active);
+
+        // 主机请求的流建立后，音频正常运行。
+        assert!(s.on_ctl(&[0x04, 0x03, 0x02, 0x34]).voice.is_none());
+        assert!(!s.on_rx(&[0u8; 134]).pcm_16k.is_empty());
+
+        // 松手：按 id 关掉主机开的那条流。
+        let stop = s.stop_voice();
+        assert_eq!(stop.commands, vec![vec![TX_MIC_CLOSE, 0x34]]);
     }
 
     #[test]

@@ -40,7 +40,7 @@ mod native {
     enum Cmd {
         Native(i32, Vec<u8>),
         SetVoice(bool),
-        SetModes { toggle: bool, use_remote_mic: bool },
+        SetModes { toggle: bool, use_remote_mic: bool, hardware_voice_key: bool },
         SetWanted(Option<(u16, u16)>),
         Enable(bool),
         Shutdown,
@@ -236,7 +236,12 @@ mod native {
                 Ok(Cmd::SetModes {
                     toggle,
                     use_remote_mic,
-                }) => link.set_modes(toggle, use_remote_mic),
+                    hardware_voice_key,
+                }) => {
+                    let step = link.set_modes(toggle, use_remote_mic);
+                    link.set_hardware_voice_key(hardware_voice_key);
+                    step
+                }
                 Ok(Cmd::SetWanted(wanted)) => {
                     if wanted != last_wanted {
                         last_wanted = wanted;
@@ -318,10 +323,11 @@ mod native {
             let _ = self.tx.send(Cmd::SetVoice(active));
         }
 
-        pub fn set_modes(&self, toggle: bool, use_remote_mic: bool) {
+        pub fn set_modes(&self, toggle: bool, use_remote_mic: bool, hardware_voice_key: bool) {
             let _ = self.tx.send(Cmd::SetModes {
                 toggle,
                 use_remote_mic,
+                hardware_voice_key,
             });
         }
     }
@@ -357,8 +363,9 @@ mod native {
             let _ = self.tx.send(Cmd::SetVoice(active));
         }
 
-        pub fn set_modes(&self, toggle: bool, use_remote_mic: bool) {
-            self.voice_handle().set_modes(toggle, use_remote_mic);
+        pub fn set_modes(&self, toggle: bool, use_remote_mic: bool, hardware_voice_key: bool) {
+            self.voice_handle()
+                .set_modes(toggle, use_remote_mic, hardware_voice_key);
         }
 
         pub fn set_enabled(&self, enabled: bool) {

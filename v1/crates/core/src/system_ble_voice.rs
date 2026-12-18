@@ -54,6 +54,8 @@ pub struct AtvLink {
     voice: AtvVoiceSession,
     toggle_mode: bool,
     use_remote_mic: bool,
+    /// 遥控器自己的语音键是否允许开麦（关掉后按键可作普通功能键，主机开麦不受影响）。
+    hardware_voice_key: bool,
     connected: bool,
     last_state: Option<u8>,
     pnp: Option<(u16, u16)>,
@@ -86,6 +88,7 @@ impl AtvLink {
             voice: AtvVoiceSession::new(false),
             toggle_mode: false,
             use_remote_mic: false,
+            hardware_voice_key: true,
             connected: false,
             last_state: None,
             pnp: None,
@@ -395,15 +398,33 @@ impl AtvLink {
 
     /// The runtime opens (host-started utterance) or closes the remote's microphone.
     pub fn set_voice_active(&mut self, active: bool) -> LinkStep {
+        crate::bt_trace_event!(
+            "voice_stream_cmd",
+            "active={} connected={} hardware_voice_key={} remote_streaming={} take_active={}",
+            active,
+            self.connected,
+            self.hardware_voice_key,
+            self.remote_streaming,
+            self.voice.active
+        );
         if !self.connected {
             return LinkStep::default();
         }
         let ev = if active {
-            self.voice.on_ctl(&[0x08])
+            self.voice.host_open()
         } else {
             self.voice.stop_voice()
         };
         self.report(ev)
+    }
+
+    /// 遥控器自己的语音键是否允许开麦（关掉后硬件 `08` 不再换回 MIC_OPEN）。
+    pub fn set_hardware_voice_key(&mut self, enabled: bool) {
+        if self.hardware_voice_key != enabled {
+            crate::bt_trace_event!("voice_key_policy", "hardware_voice_key={}", enabled);
+        }
+        self.hardware_voice_key = enabled;
+        self.voice.set_hardware_voice_key_enabled(enabled);
     }
 
     pub fn set_toggle_mode(&mut self, toggle: bool) {

@@ -528,6 +528,24 @@ fn active_ble_use_remote_mic(lib: &RemoteLibrary) -> bool {
     })
 }
 
+/// 遥控器自己的语音键是否还允许开麦（硬件 `ctl 08` → 主机 `MIC_OPEN`）。
+///
+/// 只有当 `role="voice"` 的那颗键仍然映射到「语音」动作时才答应硬件开麦；把它改作其它功能
+/// （或设为无动作）后，硬件 `ctl 08` 不再换回 `MIC_OPEN`，遥控器不会推流，按键可以当普通键用。
+/// 主机主动开麦（任意按键映射成「语音」）不受这个开关影响。
+fn active_ble_hardware_voice_key(lib: &RemoteLibrary) -> bool {
+    let Some(remote) = lib.active_remote() else {
+        return false;
+    };
+    let Some(profile) = remote.active_profile() else {
+        return false;
+    };
+    profile
+        .buttons
+        .iter()
+        .any(|b| b.role == "voice" && matches!(&b.action, remotehub_core::model::Action::Voice))
+}
+
 fn sync_preferred_ble_remote(lib: &RemoteLibrary, ble_slot: &Mutex<Option<Arc<BleDongleCollector>>>) {
     if let Some(ble) = ble_slot.lock_ok().as_ref() {
         // Always propagate Option (including None when switching to a non-BLE or unpinned remote)
@@ -701,9 +719,16 @@ fn on_system_ble_voice_event(
             trace_system_ble_voice(now_ms, kind, busy, voice_cmd, stopped.then_some(last_session).flatten(), dur_ms);
             if let (Some(active), Some(vh)) = (voice_cmd, voice) {
                 if !active || target == VoiceTarget::Ble {
-                    dispatch_voice_command(&rt.voice_dispatch_gate, vgen, active, || {
+                    let delivered = dispatch_voice_command(&rt.voice_dispatch_gate, vgen, active, || {
                         vh.set_voice_active(active);
                     });
+                    remotehub_core::bt_trace_event!(
+                        "voice_dispatch",
+                        "source=ble_event active={} target={:?} gate={}",
+                        active,
+                        target,
+                        delivered
+                    );
                 }
             }
             emit_notifications(app, notes);
@@ -811,7 +836,11 @@ fn sync_system_ble_voice(lib: &RemoteLibrary, state: &LiveRuntime) {
             })
         });
         v.set_wanted(wanted);
-        v.set_modes(active_ble_toggle_mode(lib), active_ble_use_remote_mic(lib));
+        v.set_modes(
+            active_ble_toggle_mode(lib),
+            active_ble_use_remote_mic(lib),
+            active_ble_hardware_voice_key(lib),
+        );
         v.set_enabled(
             SYSTEM_BLE_LEARN.load(Ordering::SeqCst)
                 || lib.active_remote().is_some_and(|r| r.wants_system_ble_voice()),
@@ -4630,6 +4659,9 @@ fn run_desktop(config_dir_override: Option<PathBuf>, start_hidden: bool, _mappin
                 let vgate_hid = Arc::clone(&rt.voice_dispatch_gate);
                 let epoch_hid = rt.epoch;
                 let keys_hid = btle_keys_handle.clone();
+                // 电脑自带蓝牙（ATV Voice）链路：按键触发的开麦/关麦也必须送到它，
+                // 否则遥控器收不到 MIC_OPEN/MIC_CLOSE（见 DOCS/UR02-voice-mechanism.md）。
+                let sv_hid = rt.system_ble_voice.lock_ok().as_ref().map(|v| v.voice_handle());
                 let reader = remotehub_hal_macos::MacHidSharedReader::spawn(
                     initial_connections,
                     move |ev: SourceEvent| {
@@ -4649,14 +4681,24 @@ fn run_desktop(config_dir_override: Option<PathBuf>, start_hidden: bool, _mappin
                             (cmd, eng.voice_generation(), active_voice_target(&eng), ns)
                         };
                         if let Some(active) = voice_cmd {
-                            dispatch_voice_command(&vgate_hid, vgen, active, || {
+                            let delivered = dispatch_voice_command(&vgate_hid, vgen, active, || {
                                 if !active || target == VoiceTarget::Usb0416 {
                                     mh_hid.set_voice_active(active);
                                 }
                                 if !active || target == VoiceTarget::Ble {
                                     ble_hid.set_voice_active(active);
+                                    if let Some(sv) = &sv_hid {
+                                        sv.set_voice_active(active);
+                                    }
                                 }
                             });
+                            remotehub_core::bt_trace_event!(
+                                "voice_dispatch",
+                                "source=key_hid active={} target={:?} gate={}",
+                                active,
+                                target,
+                                delivered
+                            );
                         }
                         emit_notifications(&app_hid, notes);
                     },
@@ -4673,6 +4715,9 @@ fn run_desktop(config_dir_override: Option<PathBuf>, start_hidden: bool, _mappin
                 let vgate_hid = Arc::clone(&rt.voice_dispatch_gate);
                 let epoch_hid = rt.epoch;
                 let keys_hid = etw_keys_handle.clone();
+                // 电脑自带蓝牙（ATV Voice）链路：按键触发的开麦/关麦也必须送到它，
+                // 否则遥控器收不到 MIC_OPEN/MIC_CLOSE（见 DOCS/UR02-voice-mechanism.md）。
+                let sv_hid = rt.system_ble_voice.lock_ok().as_ref().map(|v| v.voice_handle());
                 let reader = Arc::new(remotehub_hal_windows::WinRawInputReader::spawn(
                     initial_connections,
                     move |ev| {
@@ -4692,14 +4737,24 @@ fn run_desktop(config_dir_override: Option<PathBuf>, start_hidden: bool, _mappin
                             (cmd, eng.voice_generation(), active_voice_target(&eng), ns)
                         };
                         if let Some(active) = voice_cmd {
-                            dispatch_voice_command(&vgate_hid, vgen, active, || {
+                            let delivered = dispatch_voice_command(&vgate_hid, vgen, active, || {
                                 if !active || target == VoiceTarget::Usb0416 {
                                     col_hid.set_voice_active(active);
                                 }
                                 if !active || target == VoiceTarget::Ble {
                                     ble_hid.set_voice_active(active);
+                                    if let Some(sv) = &sv_hid {
+                                        sv.set_voice_active(active);
+                                    }
                                 }
                             });
+                            remotehub_core::bt_trace_event!(
+                                "voice_dispatch",
+                                "source=key_hid active={} target={:?} gate={}",
+                                active,
+                                target,
+                                delivered
+                            );
                         }
                         emit_notifications(&app_hid, notes);
                     },
@@ -4774,6 +4829,10 @@ fn run_desktop(config_dir_override: Option<PathBuf>, start_hidden: bool, _mappin
             #[cfg(not(target_os = "macos"))]
             let col_tick = usb_vh;
             let ble_tick = ble_vh;
+            // 电脑自带蓝牙（ATV Voice）链路：tick 判定的关麦（60 秒上限、松手后排空结束）
+            // 也必须送到它，否则遥控器麦克风一直开着、语音键随之失灵。
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            let sv_tick = rt.system_ble_voice.lock_ok().as_ref().map(|v| v.voice_handle());
             let vgate_tick = Arc::clone(&rt.voice_dispatch_gate);
             let app_tick = handle.clone();
             let epoch_tick = rt.epoch;
@@ -4824,7 +4883,7 @@ fn run_desktop(config_dir_override: Option<PathBuf>, start_hidden: bool, _mappin
                             }
                         }
                         if let Some(active) = voice_cmd {
-                            dispatch_voice_command(&vgate_tick, vgen, active, || {
+                            let delivered = dispatch_voice_command(&vgate_tick, vgen, active, || {
                                 if !active || target == VoiceTarget::Usb0416 {
                                     #[cfg(target_os = "macos")]
                                     mh_tick.set_voice_active(active);
@@ -4833,8 +4892,19 @@ fn run_desktop(config_dir_override: Option<PathBuf>, start_hidden: bool, _mappin
                                 }
                                 if !active || target == VoiceTarget::Ble {
                                     ble_tick.set_voice_active(active);
+                                    #[cfg(any(target_os = "macos", target_os = "windows"))]
+                                    if let Some(sv) = &sv_tick {
+                                        sv.set_voice_active(active);
+                                    }
                                 }
                             });
+                            remotehub_core::bt_trace_event!(
+                                "voice_dispatch",
+                                "source=tick active={} target={:?} gate={}",
+                                active,
+                                target,
+                                delivered
+                            );
                         }
                         emit_notifications(&app_tick, notes);
                         thread::sleep(Duration::from_millis(if fast_tick { 16 } else { 40 }));
