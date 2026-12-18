@@ -138,8 +138,11 @@
    - 关闭后，遥控器自己的 `ctl 08` 不再换回 `MIC_OPEN`，遥控器不会推流；
    - 若遥控器仍然自己发 `04`（AUDIO_START），App 按 stream id 立刻 `0d` 关掉，不当成一次录音；
    - 主机主动开麦（任意按键映射成「语音」）走 `AtvVoiceSession::host_open()`，不受该开关限制。
-3. **策略来源**：`active_ble_hardware_voice_key(lib)` —— 仅当 `role="voice"` 的按键仍映射到
-   「语音」动作时开启；语音键改作其它功能/设为无动作时自动关闭。
+3. **策略来源**：语音设置里的「语音键自动开麦」开关（`VoiceConfig.hardware_voice_key`，默认开启）。
+   - 首版曾用「`role="voice"` 的按键是否映射到语音」自动判断，**失败**：把主页设成「语音」时
+     UI 会把主页的 role 也改成 `voice`，判断误放行（日志里 `voice_stream_cmd … hardware_voice_key=true`，
+     按语音键仍然 `atv_tx 0c00`）。
+   - 现在改为显式开关：想禁就关掉，不依赖角色推断。
 4. **新日志**（`bt-ur02.log`）：
    - `voice_dispatch source=key_hid|tick|ble_event active= target= gate=`：命令是否通过代际门并发出；
    - `voice_stream_cmd active= connected= hardware_voice_key= remote_streaming= take_active=`：命令是否到达 ATV 链路；
@@ -148,7 +151,7 @@
 
 ### 验证步骤（下一次实验）
 
-1. 语音键改成任意其它功能（或保持无动作），按语音键：应只执行映射动作，**不应**出现
+1. 语音设置 → 「语音键自动开麦」关掉，按语音键：应只执行映射动作，**不应**出现
    `atv_tx 0c 00`、`ctl 04`、`voice_session_start`。
 2. 主页设为「语音」，按住 2 秒再松手，期望：
    `voice_dispatch source=key_hid active=true` → `voice_stream_cmd active=true` → `atv_tx 0c 00`
@@ -156,8 +159,34 @@
    → `atv_tx 0d xx` → `atv_ctl 00 00`。
 3. 60 秒上限：`voice_stop` 后必须看到 `atv_tx 0d xx`，且之后语音键仍然可用。
 
+## 9. 实测验证（2026-12-18 14:53，派发修复版）
+
+主页按住说话**已经跑通**：
+
+```
+14:53:17.714 voice_stream_start source=ble:system
+14:53:17.804 voice_session_start owner=RemoteMic
+14:53:17.806 atv_ctl hex=04000200            ← 遥控器开始推流
+14:53:20.459 voice_finish owner=Some(RemoteMic) draining=false queued_ms=2414
+14:53:20.461 voice_dispatch source=key_hid active=false target=Ble gate=true
+14:53:20.462 atv_tx hex=0d00                 ← 松手真正关麦
+14:53:20.474 atv_ctl hex=0000                ← 遥控器确认停流
+14:53:23.034 voice_drain_end reason=elapsed → voice_stop → event_voice_end
+```
+
+60 秒上限也正确关麦了（14:54:39：`voice_dispatch source=tick active=false` → `atv_tx 0d00` → `ctl 0000`）。
+
+唯一失败的是“语音键不应开麦”：14:53:38 按下语音键时日志是
+
+```
+14:53:38.270 atv_ctl hex=08
+14:53:38.271 atv_tx hex=0c00        ← 仍然答应了 MIC_OPEN
+14:53:38.367 voice_session_start
+```
+
+原因见第 8 节第 3 条（role 推断失败），已改为显式开关。
+
 ### 仍未验证
 
-- UR02 是否接受**主机主动** `0c 00`（你提到旧修改版可行，本次以假定为前提）。
-- 关闭硬件语音键后，遥控器收到 `08` 不回 `0c 00` 时的行为（是否重试/超时）；若它仍自行推流，
-  第 2 条的 `04 → 0d` 兜底会立即关掉。
+- 关闭「语音键自动开麦」后，UR02 收到 `08` 不回 `0c 00` 时的行为（是否重试/超时）；
+  若它仍自行推流，`04 → 0d` 兜底会立即关掉，日志里会看到 `atv_ctl 04` 紧跟 `atv_tx 0d`。

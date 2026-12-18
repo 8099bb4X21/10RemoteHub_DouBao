@@ -530,20 +530,12 @@ fn active_ble_use_remote_mic(lib: &RemoteLibrary) -> bool {
 
 /// 遥控器自己的语音键是否还允许开麦（硬件 `ctl 08` → 主机 `MIC_OPEN`）。
 ///
-/// 只有当 `role="voice"` 的那颗键仍然映射到「语音」动作时才答应硬件开麦；把它改作其它功能
-/// （或设为无动作）后，硬件 `ctl 08` 不再换回 `MIC_OPEN`，遥控器不会推流，按键可以当普通键用。
-/// 主机主动开麦（任意按键映射成「语音」）不受这个开关影响。
+/// 这是语音设置里的「语音键自动开麦」开关（默认开启）。关掉后硬件 `ctl 08` 不再换回
+/// `MIC_OPEN`，遥控器不会推流，按键可以当普通功能键用；主机主动开麦（其它按键映射成
+/// 「语音」）走 `host_open()`，不受这个开关影响。
 fn active_ble_hardware_voice_key(lib: &RemoteLibrary) -> bool {
-    let Some(remote) = lib.active_remote() else {
-        return false;
-    };
-    let Some(profile) = remote.active_profile() else {
-        return false;
-    };
-    profile
-        .buttons
-        .iter()
-        .any(|b| b.role == "voice" && matches!(&b.action, remotehub_core::model::Action::Voice))
+    lib.active_remote()
+        .is_some_and(|r| r.voice.hardware_voice_key)
 }
 
 fn sync_preferred_ble_remote(lib: &RemoteLibrary, ble_slot: &Mutex<Option<Arc<BleDongleCollector>>>) {

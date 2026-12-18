@@ -107,6 +107,8 @@ export interface VoiceConfigData {
   gain_db: number;
   auto_focus: boolean;
   app_layers_enabled: boolean;
+  /** 遥控器自己的语音键是否允许开麦（缺省视为允许）。 */
+  hardware_voice_key?: boolean;
 }
 
 export interface RemoteData {

@@ -3481,6 +3481,20 @@ export default function App() {
                     );
                   })()}
                   <SettingRow
+                    title={tr("语音键自动开麦", "Voice Key Opens the Mic")}
+                    description={tr(
+                      "关闭后，按遥控器自己的语音键不会开始录音，也不会占用 60 秒上限，这颗键可以映射成其它功能；把别的键（例如主页）映射成「语音」，按住或按一下说话仍然可用。",
+                      "When off, the remote's own Voice key no longer starts dictation (and cannot hit the 60 s cap), so it can be mapped to another function. Mapping another key — Home, for example — to Voice still works."
+                    )}
+                    control={
+                      <ToggleSwitch
+                        ariaLabel={tr("语音键自动开麦", "Voice key opens the mic")}
+                        checked={activeRemote.voice.hardware_voice_key !== false}
+                        onChange={(on) => void handleUpdateVoice({ hardware_voice_key: on })}
+                      />
+                    }
+                  />
+                  <SettingRow
                     title={SETTINGS_COPY.autoFocusTitle}
                     description={SETTINGS_COPY.autoFocusDesc}
                     control={

@@ -1159,6 +1159,10 @@ pub struct VoiceConfig {
     pub auto_focus: bool,
     #[serde(default = "default_true")]
     pub app_layers_enabled: bool,
+    /// 遥控器自己的语音键是否允许开麦（默认允许）。关掉后按语音键不再推流，
+    /// 也不会占用 60 秒上限，可把该键映射成其它功能；主机主动开麦（其它键映射「语音」）不受影响。
+    #[serde(default = "default_true")]
+    pub hardware_voice_key: bool,
 }
 
 fn default_voice_keys() -> Vec<String> {
@@ -1186,6 +1190,7 @@ impl Default for VoiceConfig {
             gain_db: default_gain(),
             auto_focus: false,
             app_layers_enabled: true,
+            hardware_voice_key: true,
         }
     }
 }
