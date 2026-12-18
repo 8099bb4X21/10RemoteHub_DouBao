@@ -1361,6 +1361,14 @@ code {
   gap: 8px;
 }
 
+.rh-inspector-mouse-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 2px;
+}
+
 .rh-inspector-key-title {
   margin: 0;
   font-size: 17px;

@@ -418,6 +418,11 @@ pub trait PlatformBackend: Send + Sync {
     fn scroll(&self, up: bool) -> Result<(), String>;
     fn mouse_button(&self, button: MouseAction, down: bool) -> Result<(), String>;
     fn mouse_double_click(&self) -> Result<(), String>;
+    /// 飞行鼠标：遥控器最近 `window_ms` 内是否收到过鼠标报文（默认不支持）。
+    fn remote_mouse_active(&self, window_ms: u64) -> bool {
+        let _ = window_ms;
+        false
+    }
     fn move_mouse_delta(&self, _dx: i32, _dy: i32) -> Result<(), String> {
         Ok(())
     }

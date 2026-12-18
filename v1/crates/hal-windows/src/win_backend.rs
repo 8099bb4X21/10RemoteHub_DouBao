@@ -2340,6 +2340,18 @@ impl PlatformBackend for WinPlatformBackend {
         win_mouse_double_click()
     }
 
+    fn remote_mouse_active(&self, window_ms: u64) -> bool {
+        #[cfg(target_os = "windows")]
+        {
+            crate::win_hid_live::remote_mouse_active(window_ms)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = window_ms;
+            false
+        }
+    }
+
     fn move_mouse_delta(&self, dx: i32, dy: i32) -> Result<(), String> {
         win_move_mouse_delta(dx, dy)
     }

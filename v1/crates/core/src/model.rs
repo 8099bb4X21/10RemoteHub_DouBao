@@ -1625,6 +1625,9 @@ pub struct Button {
     pub double_action: Action,
     #[serde(default)]
     pub long_action: Action,
+    /// 飞行鼠标模式动作：遥控器鼠标最近 500ms 内有报文时，按下这颗键改执行它（只支持鼠标按键）。
+    #[serde(default, skip_serializing_if = "Action::is_none")]
+    pub mouse_action: Action,
     #[serde(default = "default_rect")]
     pub rect: [f64; 4],
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -1828,7 +1831,18 @@ impl Profile {
             b.action.validate(platform)?;
             b.double_action.validate(platform)?;
             b.long_action.validate(platform)?;
-            for act in [&b.action, &b.double_action, &b.long_action] {
+            b.mouse_action.validate(platform)?;
+            if !b.mouse_action.is_none() {
+                match &b.mouse_action {
+                    Action::Mouse { target } if target.is_single_button() => {}
+                    _ => {
+                        return Err(ModelError::Validation(
+                            "飞行鼠标模式动作只支持鼠标左键、右键或中键".to_string(),
+                        ));
+                    }
+                }
+            }
+            for act in [&b.action, &b.double_action, &b.long_action, &b.mouse_action] {
                 if let Action::MouseMove { spec } = act {
                     validate_mouse_move_bindings(&spec.bindings, Some(&b.id))?;
                 }

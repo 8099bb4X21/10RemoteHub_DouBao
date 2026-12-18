@@ -1133,6 +1133,7 @@ mod nine_key_binding_tests {
             action: Action::None,
             double_action: Action::None,
             long_action: Action::None,
+            mouse_action: Action::None,
             rect: [0.0, 0.0, 0.1, 0.1],
             role: role.into(),
             raw_packet: None,

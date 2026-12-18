@@ -1092,6 +1092,7 @@ fn repeat_single_validation_and_coexistence_with_double_click() {
                 target: "select_all".into(),
             },
             long_action: Action::RepeatSingle,
+            mouse_action: Action::None,
             rect: [0.2, 0.2, 0.1, 0.1],
             role: String::new(),
             raw_packet: None,
@@ -1133,6 +1134,7 @@ fn hold_single_round_trips_and_is_long_press_only() {
             },
             double_action: Action::None,
             long_action: Action::HoldSingle,
+            mouse_action: Action::None,
             rect: [0.2, 0.2, 0.1, 0.1],
             role: String::new(),
             raw_packet: None,
@@ -2558,6 +2560,7 @@ fn mouse_move_serde_and_opener_conflict_validation() {
         action: Action::None,
         double_action: Action::None,
         long_action: Action::None,
+        mouse_action: Action::None,
         raw_packet: None,
     };
 

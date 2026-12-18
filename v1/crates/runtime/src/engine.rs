@@ -88,6 +88,8 @@ const UNCLAIMED_USB_STREAM_MS: u64 = 1_500;
 const RECEIVER_VOICE_KEY_BOUNCE_MS: u64 = 600;
 /// The HID code of a press the receiver already reported arrives within this time.
 const RECEIVER_VOICE_KEY_PAIR_MS: u64 = 1_000;
+/// 飞行鼠标模式：遥控器最近这段时间内有鼠标报文时，按下带「飞行鼠标模式动作」的键改执行该动作。
+const REMOTE_MOUSE_MODE_WINDOW_MS: u64 = 500;
 /// Held this long with no remote audio, a 「按住说话」 press shows the 「按一下」 hint.
 const RECEIVER_HOLD_HINT_MIN_MS: u64 = 800;
 /// 「录一段给开发者」 stops taking lines after this long or this many lines.
@@ -491,6 +493,8 @@ pub struct RuntimeEngine {
     /// ALWAYS releases them even across app-layer switches or open HUD overlays (without releasing `Latch`).
     mod_hold_release_on_up: BTreeSet<String>,
     mouse_holds: HoldTracker<MouseAction>,
+    /// 本轮物理按下时走的是「飞行鼠标模式动作」的按键 id（按下时锁定，松手统一处理）。
+    mouse_mode_pressed: BTreeSet<String>,
     active_repeat: Option<RepeatState>,
     held_key_repeat: Option<HeldKeyRepeat>,
     pending_macro: Option<PendingMacro>,
@@ -612,6 +616,7 @@ impl RuntimeEngine {
             mod_holds: HoldTracker::new(),
             mod_hold_release_on_up: BTreeSet::new(),
             mouse_holds: HoldTracker::new(),
+            mouse_mode_pressed: BTreeSet::new(),
             active_repeat: None,
             held_key_repeat: None,
             pending_macro: None,
@@ -2789,7 +2794,7 @@ impl RuntimeEngine {
         platform: &dyn PlatformBackend,
         notes: &mut Vec<UiNotification>,
     ) -> Option<bool> {
-        let (remote_clone, eff_btn, layer_name, passthrough_layer) = {
+        let (remote_clone, mut eff_btn, layer_name, passthrough_layer) = {
             let (remote, profile) = self.active_remote_and_profile()?;
             let raw_btn = profile
                 .buttons
@@ -2825,6 +2830,28 @@ impl RuntimeEngine {
 
         if passthrough_layer && down {
             return None;
+        }
+
+        // 飞行鼠标模式：按下时若这台遥控器最近 500ms 内有鼠标报文，锁定本次按下执行
+        // 「飞行鼠标模式动作」（只支持鼠标按键，且不再走双击/长按）；松手沿用同一选择。
+        let mouse_override = if down {
+            let eligible = eff_btn.role != "voice"
+                && !matches!(&eff_btn.action, Action::Voice)
+                && !eff_btn.mouse_action.is_none();
+            let active = eligible && platform.remote_mouse_active(REMOTE_MOUSE_MODE_WINDOW_MS);
+            if active {
+                self.mouse_mode_pressed.insert(eff_btn.id.clone());
+            } else {
+                self.mouse_mode_pressed.remove(&eff_btn.id);
+            }
+            active
+        } else {
+            self.mouse_mode_pressed.remove(&eff_btn.id)
+        };
+        if mouse_override {
+            eff_btn.action = eff_btn.mouse_action.clone();
+            eff_btn.double_action = Action::None;
+            eff_btn.long_action = Action::None;
         }
 
         let is_voice_btn = matches!(eff_btn.action, Action::Voice)
@@ -3924,6 +3951,10 @@ mod tests {
         Button, Connection, ConnectionTransport, Profile, UiElementOp, UiElementSpec, VoiceConfig,
     };
     use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// 飞行鼠标活动开关（默认关闭）；只有本文件的鼠标模式测试会改它。
+    static MOCK_REMOTE_MOUSE: AtomicBool = AtomicBool::new(false);
 
     struct MockPlatform {
         calls: Mutex<Vec<String>>,
@@ -3983,6 +4014,9 @@ mod tests {
         }
         fn mouse_double_click(&self) -> Result<(), String> {
             self.record("mouse:double".into())
+        }
+        fn remote_mouse_active(&self, _window_ms: u64) -> bool {
+            MOCK_REMOTE_MOUSE.load(Ordering::Relaxed)
         }
         fn move_mouse_delta(&self, dx: i32, dy: i32) -> Result<(), String> {
             self.record(format!("move:{dx},{dy}"))
@@ -4121,6 +4155,7 @@ mod tests {
                         },
                         double_action: Action::None,
                         long_action: Action::None,
+                        mouse_action: Action::None,
                         raw_packet: None,
                     }],
                     app_layers: Vec::new(),
@@ -4468,6 +4503,7 @@ mod tests {
             action: Action::Shortcut { keys: vec!["space".into()] },
             double_action: Action::None,
             long_action: Action::None,
+            mouse_action: Action::None,
             raw_packet: None,
         };
         let profile = Profile {
@@ -4536,6 +4572,87 @@ mod tests {
             &plat,
         );
         assert_eq!(plat.taps.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn mouse_mode_action_replaces_press_only_while_remote_mouse_is_active() {
+        let tmp = std::env::temp_dir().join(format!("rh-mouse-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let mut eng = RuntimeEngine::new(tmp.clone(), None);
+        let plat = MockPlatform::default();
+        let lib = RemoteLibrary {
+            version: 2,
+            active: "r1".into(),
+            remotes: vec![Remote {
+                id: "r1".into(),
+                name: "测试遥控器".into(),
+                connections: vec![Connection {
+                    transport: ConnectionTransport::Bluetooth,
+                    vendor: 0x0508,
+                    product: 0x1980,
+                    units: Vec::new(),
+                    vendor_id_source: None,
+                }],
+                voice_protocol: None,
+                active_profile_id: "p1".into(),
+                voice: VoiceConfig::default(),
+                profiles: vec![Profile {
+                    id: "p1".into(),
+                    name: "默认".into(),
+                    vendor: 0x0508,
+                    product: 0x1980,
+                    image: String::new(),
+                    version: 1,
+                    buttons: vec![Button {
+                        id: "b-menu".into(),
+                        name: "菜单".into(),
+                        trigger: "hid:12:64".into(),
+                        extra_triggers: Vec::new(),
+                        role: String::new(),
+                        rect: [0.0, 0.0, 0.1, 0.1],
+                        action: Action::Shortcut {
+                            keys: vec!["menu".into()],
+                        },
+                        double_action: Action::None,
+                        long_action: Action::None,
+                        mouse_action: Action::Mouse {
+                            target: MouseAction::Right,
+                        },
+                        raw_packet: None,
+                    }],
+                    app_layers: Vec::new(),
+                }],
+            }],
+            settings: Default::default(),
+        };
+        eng.set_library(lib, &plat).unwrap();
+
+        // 普通模式：执行原来的「菜单」动作。
+        MOCK_REMOTE_MOUSE.store(false, Ordering::Relaxed);
+        let start = plat.calls.lock().unwrap().len();
+        let press = |down: bool| SourceEvent::Key {
+            trigger: "hid:12:64".into(),
+            down,
+            raw_packet: None,
+        };
+        let _ = eng.handle_source_event(press(true), 10, &plat);
+        let _ = eng.handle_source_event(press(false), 40, &plat);
+        let normal = plat.calls.lock().unwrap()[start..].join(",");
+        assert!(normal.contains("menu"), "normal press: {normal}");
+        assert!(!normal.contains("mouse:Right"), "normal press: {normal}");
+
+        // 飞行鼠标模式（最近 500ms 有鼠标报文）：按下改右键，松手释放。
+        MOCK_REMOTE_MOUSE.store(true, Ordering::Relaxed);
+        let start = plat.calls.lock().unwrap().len();
+        let _ = eng.handle_source_event(press(true), 100, &plat);
+        let _ = eng.handle_source_event(press(false), 130, &plat);
+        let mouse = plat.calls.lock().unwrap()[start..].join(",");
+        assert!(mouse.contains("mouse:Right:true"), "mouse press: {mouse}");
+        assert!(mouse.contains("mouse:Right:false"), "mouse release: {mouse}");
+        assert!(!mouse.contains("menu"), "mouse press: {mouse}");
+
+        MOCK_REMOTE_MOUSE.store(false, Ordering::Relaxed);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
@@ -4645,6 +4762,7 @@ mod tests {
             action: Action::Voice,
             double_action: Action::None,
             long_action: Action::None,
+            mouse_action: Action::None,
             raw_packet: None,
         };
         let mut voice_cfg = VoiceConfig::default();

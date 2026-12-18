@@ -59,6 +59,8 @@ interface InspectorProps {
   onGoVoiceSettings: () => void;
   onRenameButton: (name: string) => void;
   onUpdateRect: (rect: [number, number, number, number]) => void;
+  /** 打开/关闭「飞行鼠标模式下按此键 = 鼠标右键」。 */
+  onSetMouseRight: (on: boolean) => void;
   onToggleEditMode: (on: boolean) => void;
   onReplacePhoto: (file: File) => void;
   onRemoveButton: () => void;
@@ -89,6 +91,7 @@ export function Inspector({
   onGoVoiceSettings,
   onRenameButton,
   onUpdateRect,
+  onSetMouseRight,
   onToggleEditMode,
   onReplacePhoto,
   onRemoveButton,
@@ -496,6 +499,21 @@ export function Inspector({
         </div>
 
         <div className={`rh-inspector-summary ${textDirty ? "is-dirty" : ""}`}>{summaryText}</div>
+
+        {!voiceKey && (
+          <div className="rh-inspector-mouse-row">
+            <span className="rh-card-caption">
+              {tr("飞行鼠标模式下按此键 = 鼠标右键", "Right-click while the air mouse is in use")}
+            </span>
+            <ToggleSwitch
+              ariaLabel={tr("飞行鼠标模式下鼠标右键", "Right-click in air-mouse mode")}
+              checked={
+                button.mouse_action?.kind === "mouse" && button.mouse_action.target === "right"
+              }
+              onChange={(on) => onSetMouseRight(on)}
+            />
+          </div>
+        )}
 
         {/* Inline Value Editor (only when selected action kind needs parameters) */}
         {!voiceKey && activeChip === "shortcut" && (

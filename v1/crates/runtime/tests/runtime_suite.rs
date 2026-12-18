@@ -281,6 +281,7 @@ fn sample_library() -> RemoteLibrary {
                 },
                 double_action: Action::None,
                 long_action: Action::None,
+                mouse_action: Action::None,
                 rect: [0.4, 0.4, 0.1, 0.1],
                 role: "ok".into(),
                 raw_packet: None,
@@ -296,6 +297,7 @@ fn sample_library() -> RemoteLibrary {
                 },
                 double_action: Action::None,
                 long_action: Action::None,
+                mouse_action: Action::None,
                 rect: [0.2, 0.2, 0.1, 0.1],
                 role: String::new(),
                 raw_packet: None,
@@ -310,6 +312,7 @@ fn sample_library() -> RemoteLibrary {
                 },
                 double_action: Action::None,
                 long_action: Action::None,
+                mouse_action: Action::None,
                 rect: [0.6, 0.7, 0.1, 0.1],
                 role: "hash".into(),
                 raw_packet: None,
@@ -339,6 +342,7 @@ fn sample_library() -> RemoteLibrary {
                 },
                 double_action: Action::None,
                 long_action: Action::None,
+                mouse_action: Action::None,
                 rect: [0.3, 0.6, 0.1, 0.1],
                 role: "2".into(),
                 raw_packet: None,
@@ -351,6 +355,7 @@ fn sample_library() -> RemoteLibrary {
                 action: Action::Voice,
                 double_action: Action::None,
                 long_action: Action::None,
+                mouse_action: Action::None,
                 rect: [0.4, 0.2, 0.1, 0.1],
                 role: "voice".into(),
                 raw_packet: None,
@@ -366,6 +371,7 @@ fn sample_library() -> RemoteLibrary {
                 },
                 double_action: Action::None,
                 long_action: Action::None,
+                mouse_action: Action::None,
                 rect: [0.1, 0.5, 0.1, 0.1],
                 role: String::new(),
                 raw_packet: None,
@@ -378,6 +384,7 @@ fn sample_library() -> RemoteLibrary {
                 action: Action::CycleProfile,
                 double_action: Action::None,
                 long_action: Action::None,
+                mouse_action: Action::None,
                 rect: [0.1, 0.1, 0.1, 0.1],
                 role: String::new(),
                 raw_packet: None,
@@ -2015,6 +2022,7 @@ fn round1_audit_regressions_all_pass() {
             action: Action::None,
             double_action: Action::None,
             long_action: Action::None,
+            mouse_action: Action::None,
             raw_packet: None,
         });
         lib.remotes[0].profiles[0].buttons.push(Button {
@@ -2035,6 +2043,7 @@ fn round1_audit_regressions_all_pass() {
             },
             double_action: Action::None,
             long_action: Action::None,
+            mouse_action: Action::None,
             raw_packet: None,
         });
         let (mut e, p, dir) = make_runtime("zero-delay-macro", lib);
@@ -4004,6 +4013,7 @@ fn mouse_move_mode_tap_acceleration_drag_passthrough_and_safe_exit() {
         action: Action::None,
         double_action: Action::None,
         long_action: Action::None,
+        mouse_action: Action::None,
         raw_packet: None,
     };
 
@@ -4309,6 +4319,7 @@ fn google_system_hid_keys_are_suppressed_before_learning_and_restored_after() {
                 },
                 double_action: Action::None,
                 long_action: Action::None,
+                mouse_action: Action::None,
                 rect: [0.5, 0.5, 0.1, 0.1],
                 role: String::new(),
                 raw_packet: None,

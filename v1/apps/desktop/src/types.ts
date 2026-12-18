@@ -63,6 +63,8 @@ export interface ButtonData {
   action: ActionData;
   double_action: ActionData;
   long_action: ActionData;
+  /** 飞行鼠标模式动作（空白按键的鼠标最近 500ms 有报文时改用）。 */
+  mouse_action?: ActionData;
   raw_packet?: RawKeyPacketData | null;
 }
 

@@ -22,6 +22,43 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::thread::JoinHandle;
 
+/// 飞行鼠标（遥控器自己的鼠标集合）最近一次鼠标报文。
+///
+/// 只在这台遥控器的鼠标报文到达时更新时间；`windows` 下由 Raw Input 的 `RIM_TYPEMOUSE`
+/// 分支调用，注入事件（`hDevice == 0`）不会计入。
+#[cfg(target_os = "windows")]
+mod mouse_activity {
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
+
+    static EPOCH: OnceLock<Instant> = OnceLock::new();
+    /// `elapsed + 1`；0 表示本次运行还没收到过遥控器鼠标报文。
+    static LAST_MS: AtomicU64 = AtomicU64::new(0);
+
+    pub(super) fn mark() {
+        let epoch = EPOCH.get_or_init(Instant::now);
+        let ms = epoch.elapsed().as_millis() as u64;
+        LAST_MS.store(ms.saturating_add(1), Ordering::Relaxed);
+    }
+
+    pub fn active(window_ms: u64) -> bool {
+        let Some(epoch) = EPOCH.get() else {
+            return false;
+        };
+        let last = LAST_MS.load(Ordering::Relaxed);
+        if last == 0 {
+            return false;
+        }
+        let now = epoch.elapsed().as_millis() as u64;
+        now.saturating_add(1).saturating_sub(last) <= window_ms
+    }
+}
+
+/// 最近 `window_ms` 内是否收到过这台遥控器的鼠标报文（飞行鼠标模式）。
+#[cfg(target_os = "windows")]
+pub use mouse_activity::active as remote_mouse_active;
+
 /// Pure cross-platform parser extracting Bluetooth `vendor_id_source`
 /// (`VID&0001xxxx` / `VID&01xxxx` = 1 BT SIG, `VID&0002xxxx` / `VID&02xxxx` = 2 USB-IF)
 /// and V0.3.2-compatible physical-serial `unit_key` (`sha256(serial.casefold())`, NEVER hashing
@@ -246,7 +283,7 @@ mod native {
         GetRawInputData, GetRawInputDeviceInfoW, GetRawInputDeviceList, HRAWINPUT, RAWINPUT,
         RAWINPUTDEVICE, RAWINPUTDEVICELIST, RAWINPUTHEADER, RID_INPUT, RIDEV_DEVNOTIFY,
         RIDEV_INPUTSINK, RIDEV_REMOVE, RIDI_DEVICENAME, RIDI_PREPARSEDDATA, RIM_TYPEHID,
-        RIM_TYPEKEYBOARD, RegisterRawInputDevices,
+        RIM_TYPEKEYBOARD, RIM_TYPEMOUSE, RegisterRawInputDevices,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
@@ -912,6 +949,15 @@ mod native {
                     None => false,
                 };
 
+                if raw.header.dwType == RIM_TYPEMOUSE {
+                    // 飞行鼠标模式：这台遥控器的鼠标集合有报文（移动或按键）。
+                    // `hDevice == 0` 是 SendInput 注入（包括我们自己的右键），不算遥控器活动。
+                    if is_remote && hdev as isize != 0 {
+                        super::mouse_activity::mark();
+                    }
+                    return;
+                }
+
                 if raw.header.dwType == RIM_TYPEKEYBOARD {
                     let kb = raw.data.keyboard;
                     if kb.VKey == 0xFF || kb.MakeCode == 0 {
@@ -1300,6 +1346,12 @@ mod native {
                 RAWINPUTDEVICE {
                     usUsagePage: 0x01,
                     usUsage: 0x06,
+                    dwFlags: flags,
+                    hwndTarget: hwnd,
+                },
+                RAWINPUTDEVICE {
+                    usUsagePage: 0x01,
+                    usUsage: 0x02,
                     dwFlags: flags,
                     hwndTarget: hwnd,
                 },

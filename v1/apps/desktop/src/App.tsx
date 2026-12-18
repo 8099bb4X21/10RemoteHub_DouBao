@@ -3314,6 +3314,31 @@ export default function App() {
                   buttons: p.buttons.map((b) => (b.id === selectedBtn.id ? { ...b, rect } : b)),
                 }));
               }}
+              onSetMouseRight={(on) => {
+                if (!selectedBtn) return;
+                const mouse_action: ActionData = on
+                  ? { kind: "mouse", target: "right" }
+                  : { kind: "none" };
+                void updateActiveProfile(
+                  (p) => ({
+                    ...p,
+                    buttons: p.buttons.map((b) =>
+                      b.id === selectedBtn.id ? { ...b, mouse_action } : b
+                    ),
+                  }),
+                  on
+                    ? tf(
+                        "「{btn}」在飞行鼠标模式下改为鼠标右键",
+                        '"{btn}" now right-clicks in air-mouse mode',
+                        { btn: selectedBtn.name }
+                      )
+                    : tf(
+                        "已关闭「{btn}」的飞行鼠标右键",
+                        'Disabled air-mouse right-click for "{btn}"',
+                        { btn: selectedBtn.name }
+                      )
+                );
+              }}
               onToggleEditMode={setEditMode}
               onReplacePhoto={handleReplacePhoto}
               onRemoveButton={() => {
