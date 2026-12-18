@@ -2107,6 +2107,12 @@ impl RuntimeEngine {
                 }
             }
             SourceEvent::ReceiverVoiceKey { down } => {
+                remotehub_core::bt_trace_event!(
+                    "event_key",
+                    "trigger=receiver_voice_key down={} source={}",
+                    down,
+                    source_id.unwrap_or("-")
+                );
                 if self.learn_mode || !self.source_matches_key(source_id) {
                     return (None, notes);
                 }
@@ -2151,6 +2157,14 @@ impl RuntimeEngine {
                 return (cmd, notes);
             }
             SourceEvent::VoiceStart => {
+                remotehub_core::bt_trace_event!(
+                    "voice_stream_start",
+                    "source={} matched={} paused={} learn={}",
+                    source_id.unwrap_or("-"),
+                    self.source_matches_voice(source_id),
+                    self.paused,
+                    self.learn_mode
+                );
                 if !self.source_matches_voice(source_id) {
                     return (None, notes);
                 }
@@ -2255,6 +2269,14 @@ impl RuntimeEngine {
                 self.translate_voice_events(vevs, now_ms, &mut notes);
             }
             SourceEvent::VoiceEnd => {
+                remotehub_core::bt_trace_event!(
+                    "voice_stream_end",
+                    "source={} matched={} active={} draining={}",
+                    source_id.unwrap_or("-"),
+                    self.source_matches_voice(source_id),
+                    self.voice.is_active(),
+                    self.voice.is_draining()
+                );
                 if !self.source_matches_voice(source_id) {
                     return (None, notes);
                 }
@@ -2267,6 +2289,14 @@ impl RuntimeEngine {
                 down,
                 raw_packet,
             } => {
+                remotehub_core::bt_trace_event!(
+                    "event_key",
+                    "trigger={} down={} source={} learn={}",
+                    trigger,
+                    down,
+                    source_id.unwrap_or("-"),
+                    self.learn_mode
+                );
                 if self.learn_mode {
                     if self.source_matches_learn_target(source_id, raw_packet.as_ref()) {
                         notes.push(UiNotification::LearnedKey {
@@ -2803,6 +2833,15 @@ impl RuntimeEngine {
             || !eff_btn.double_action.is_none()
             || !eff_btn.long_action.is_none()
             || is_voice_btn;
+        remotehub_core::bt_trace_event!(
+            "button",
+            "id={} name={:?} down={} configured={} layer={}",
+            eff_btn.id,
+            eff_btn.name,
+            down,
+            configured,
+            layer_name.as_deref().unwrap_or("-")
+        );
         notes.push(UiNotification::KeyPressed {
             button_id: eff_btn.id.clone(),
             button_name: eff_btn.name.clone(),
@@ -3775,6 +3814,15 @@ impl RuntimeEngine {
         for ev in vevs {
             match ev {
                 VoiceEvent::Started { owner } => {
+                    remotehub_core::bt_trace_event!(
+                        "event_voice_start",
+                        "owner={}",
+                        if matches!(owner, crate::voice_session::VoiceOwner::RemoteMic) {
+                            "remote"
+                        } else {
+                            "computer"
+                        }
+                    );
                     self.diagnostics.push(DiagnosticEvent::VoiceSession {
                         active: true,
                         frames: 0,
@@ -3803,6 +3851,14 @@ impl RuntimeEngine {
                     }
                 }
                 VoiceEvent::Stopped => {
+                    remotehub_core::bt_trace_event!(
+                        "event_voice_end",
+                        "reason=stopped frames={} gaps={} decode_drops={} output_drops={}",
+                        self.voice_frames_sent,
+                        self.voice_gaps,
+                        self.voice_decode_drops,
+                        self.voice_output_drops
+                    );
                     self.diagnostics.push(DiagnosticEvent::VoiceSession {
                         active: false,
                         frames: self.voice_frames_sent,
@@ -3824,6 +3880,7 @@ impl RuntimeEngine {
                     });
                 }
                 VoiceEvent::Expired => {
+                    remotehub_core::bt_trace_event!("event_voice_end", "reason=expired");
                     self.diagnostics.push(DiagnosticEvent::VoiceSession {
                         active: false,
                         frames: self.voice_frames_sent,
@@ -3843,6 +3900,7 @@ impl RuntimeEngine {
                     notes.push(UiNotification::HudChanged(self.hud_snapshot()));
                 }
                 VoiceEvent::Error { reason, message } => {
+                    remotehub_core::bt_trace_event!("event_voice_end", "reason=error code={:?}", reason);
                     self.diagnostics.push(DiagnosticEvent::Error { reason });
                     notes.push(UiNotification::VoiceLevel { level: 0 });
                     notes.push(UiNotification::VoiceActive { active: false });

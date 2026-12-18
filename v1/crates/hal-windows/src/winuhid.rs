@@ -363,7 +363,7 @@ mod native {
     use std::os::windows::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
     use std::process::Command;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
@@ -1360,6 +1360,7 @@ mod native {
     }
 
     pub fn invalidate_client_cache() {
+        UHID_REACH.store(0, Ordering::Relaxed);
         if let Ok(mut slot) = client_slot().lock() {
             slot.conn = None;
             slot.last_miss_at = None;
@@ -1398,6 +1399,54 @@ mod native {
         conn.reader.read_line(&mut line).is_ok() && line.trim() == "OK"
     }
 
+    /// 应用侧镜像 WinUHid 当前仍按住的键（真实 HID 状态在服务端，这里只为本进程记 `uhid_send`）。
+    static CLIENT_HELD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    /// WinUHid 可达状态：0=未知，1=可用，2=不可用；只在状态翻转时记 `uhid_ready` / `uhid_unavailable`。
+    static UHID_REACH: AtomicU8 = AtomicU8::new(0);
+
+    /// 记录 WinUHid 服务可达性的变化（同一状态不重复记，避免每个键都刷屏）。
+    fn note_uhid_reach(state: u8, detail: &str) {
+        let prev = UHID_REACH.swap(state, Ordering::Relaxed);
+        if prev == state {
+            return;
+        }
+        if state == 1 {
+            remotehub_core::bt_trace_event!("uhid_ready", "detail={}", detail);
+        } else {
+            remotehub_core::bt_trace_event!("uhid_unavailable", "detail={}", detail);
+        }
+    }
+
+    /// 把一次成功的 SEND / TAP / RELEASE_ALL 反映到镜像，返回操作后仍按住的键（`键名:VK`）。
+    fn update_client_held(keys: &[String], command: &str, down: bool) -> String {
+        let mut held = CLIENT_HELD.lock().unwrap_or_else(|e| e.into_inner());
+        match command {
+            "release_all" => held.clear(),
+            "send" if down => {
+                for k in keys {
+                    if !held.iter().any(|h| h == k) {
+                        held.push(k.clone());
+                    }
+                }
+            }
+            "send" => held.retain(|h| !keys.iter().any(|k| k == h)),
+            // TAP 按下即抬起，按住集合不变。
+            _ => {}
+        }
+        if held.is_empty() {
+            "-".to_string()
+        } else {
+            held.iter()
+                .map(|k| match crate::win_keys::win_vk_code(k) {
+                    Some((vk, _)) => format!("{k}:0x{vk:02X}"),
+                    None => k.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(",")
+        }
+    }
+
     fn send_command_with_retry(cmd: &str) -> Option<Result<(), String>> {
         let mut slot = client_slot().lock().ok()?;
         if slot.conn.is_none() {
@@ -1410,11 +1459,13 @@ mod native {
                 Ok(c) => c,
                 Err(_) => {
                     slot.last_miss_at = Some(Instant::now());
+                    note_uhid_reach(2, "no_port_file");
                     return None;
                 }
             };
             let Some((port, token)) = parse_port_file_content(&content) else {
                 slot.last_miss_at = Some(Instant::now());
+                note_uhid_reach(2, "bad_port_file");
                 return None;
             };
             match connect_and_auth(port, &token) {
@@ -1424,6 +1475,7 @@ mod native {
                 }
                 None => {
                     slot.last_miss_at = Some(Instant::now());
+                    note_uhid_reach(2, "connect_failed");
                     return None;
                 }
             }
@@ -1440,9 +1492,11 @@ mod native {
                     if conn.reader.read_line(&mut resp).is_ok() {
                         let trimmed = resp.trim();
                         if trimmed == "OK" {
+                            note_uhid_reach(1, "service_ok");
                             return Some(Ok(()));
                         }
                         if let Some(err) = trimmed.strip_prefix("ERR ") {
+                            note_uhid_reach(1, "service_ok");
                             return Some(Err(err.to_string()));
                         }
                     }
@@ -1462,6 +1516,9 @@ mod native {
                     }
                 }
                 slot.last_miss_at = Some(Instant::now());
+                if attempt == 1 {
+                    note_uhid_reach(2, "connection_lost");
+                }
                 return None;
             }
         }
@@ -1476,7 +1533,18 @@ mod native {
         }
         let dir = if down { "down" } else { "up" };
         let cmd = format!("SEND {dir} {}", keys.join(","));
-        send_command_with_retry(&cmd)
+        let res = send_command_with_retry(&cmd);
+        if matches!(&res, Some(Ok(()))) {
+            let held = update_client_held(keys, "send", down);
+            remotehub_core::bt_trace_event!(
+                "uhid_send",
+                "op=send down={} keys={} held_vk={}",
+                down,
+                keys.join(","),
+                held
+            );
+        }
+        res
     }
 
     pub fn try_tap_keys(keys: &[String]) -> Option<Result<(), String>> {
@@ -1484,11 +1552,25 @@ mod native {
             return None;
         }
         let cmd = format!("TAP {}", keys.join(","));
-        send_command_with_retry(&cmd)
+        let res = send_command_with_retry(&cmd);
+        if matches!(&res, Some(Ok(()))) {
+            let held = update_client_held(keys, "tap", false);
+            remotehub_core::bt_trace_event!(
+                "uhid_send",
+                "op=tap keys={} held_vk={}",
+                keys.join(","),
+                held
+            );
+        }
+        res
     }
 
     pub fn try_release_all_keys() {
-        let _ = send_command_with_retry("RELEASE_ALL");
+        let res = send_command_with_retry("RELEASE_ALL");
+        if matches!(&res, Some(Ok(()))) {
+            let held = update_client_held(&[], "release_all", false);
+            remotehub_core::bt_trace_event!("uhid_send", "op=release_all held_vk={}", held);
+        }
     }
 }
 

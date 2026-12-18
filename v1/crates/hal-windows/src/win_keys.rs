@@ -204,8 +204,8 @@ mod native {
 
     pub fn send_keys(keys: &[String], down: bool) -> Result<(), String> {
         let touches_alt = keys.iter().any(|k| matches!(k.as_str(), "alt" | "ralt"));
-        if let Some(res) = crate::winuhid::try_send_keys(keys, down) {
-            if res.is_ok() {
+        match crate::winuhid::try_send_keys(keys, down) {
+            Some(Ok(())) => {
                 if touches_alt {
                     ALT_HELD.store(down, Ordering::SeqCst);
                     if down {
@@ -215,6 +215,19 @@ mod native {
                     }
                 }
                 return Ok(());
+            }
+            Some(Err(err)) => {
+                remotehub_core::bt_trace_event!(
+                    "uhid_fallback",
+                    "op=send_keys reason=service_err err={:?}",
+                    err
+                );
+            }
+            None => {
+                remotehub_core::bt_trace_event!(
+                    "uhid_fallback",
+                    "op=send_keys reason=inactive_or_unsupported"
+                );
             }
         }
         let mut batch = Vec::with_capacity(keys.len());
@@ -259,9 +272,20 @@ mod native {
                 }
             }
         }
-        if let Some(res) = crate::winuhid::try_tap_keys(keys) {
-            if res.is_ok() {
-                return Ok(());
+        match crate::winuhid::try_tap_keys(keys) {
+            Some(Ok(())) => return Ok(()),
+            Some(Err(err)) => {
+                remotehub_core::bt_trace_event!(
+                    "uhid_fallback",
+                    "op=tap_keys reason=service_err err={:?}",
+                    err
+                );
+            }
+            None => {
+                remotehub_core::bt_trace_event!(
+                    "uhid_fallback",
+                    "op=tap_keys reason=inactive_or_unsupported"
+                );
             }
         }
         let mut parsed = Vec::with_capacity(keys.len());
@@ -480,10 +504,28 @@ mod native {
     }
 }
 
+/// 注入结果落一行日志：成功 `inject_ok`，失败 `inject_fail`（含错误文本）。
+#[cfg(target_os = "windows")]
+fn trace_inject_result(op: &str, detail: &str, res: Result<(), String>) -> Result<(), String> {
+    match &res {
+        Ok(()) => remotehub_core::bt_trace_event!("inject_ok", "op={} {}", op, detail),
+        Err(err) => {
+            remotehub_core::bt_trace_event!("inject_fail", "op={} {} err={:?}", op, detail, err)
+        }
+    }
+    res
+}
+
 pub fn win_send_keys(keys: &[String], down: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        native::send_keys(keys, down)
+        if !remotehub_core::bt_trace::enabled() {
+            return native::send_keys(keys, down);
+        }
+        let detail = format!("keys={} down={}", keys.join(","), down);
+        remotehub_core::bt_trace_event!("inject", "op=send_keys {}", detail);
+        let res = native::send_keys(keys, down);
+        trace_inject_result("send_keys", &detail, res)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -495,7 +537,13 @@ pub fn win_send_keys(keys: &[String], down: bool) -> Result<(), String> {
 pub fn win_tap_keys(keys: &[String]) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        native::tap_keys(keys)
+        if !remotehub_core::bt_trace::enabled() {
+            return native::tap_keys(keys);
+        }
+        let detail = format!("keys={}", keys.join(","));
+        remotehub_core::bt_trace_event!("inject", "op=tap_keys {}", detail);
+        let res = native::tap_keys(keys);
+        trace_inject_result("tap_keys", &detail, res)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -507,7 +555,13 @@ pub fn win_tap_keys(keys: &[String]) -> Result<(), String> {
 pub fn win_send_media(op: &str) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        native::send_media(op)
+        if !remotehub_core::bt_trace::enabled() {
+            return native::send_media(op);
+        }
+        let detail = format!("media={op}");
+        remotehub_core::bt_trace_event!("inject", "op=send_media {}", detail);
+        let res = native::send_media(op);
+        trace_inject_result("send_media", &detail, res)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -519,7 +573,13 @@ pub fn win_send_media(op: &str) -> Result<(), String> {
 pub fn win_scroll(up: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        native::scroll(up)
+        if !remotehub_core::bt_trace::enabled() {
+            return native::scroll(up);
+        }
+        let detail = format!("up={up}");
+        remotehub_core::bt_trace_event!("inject", "op=scroll {}", detail);
+        let res = native::scroll(up);
+        trace_inject_result("scroll", &detail, res)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -531,7 +591,13 @@ pub fn win_scroll(up: bool) -> Result<(), String> {
 pub fn win_mouse_button(button: MouseAction, down: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        native::mouse_button(button, down)
+        if !remotehub_core::bt_trace::enabled() {
+            return native::mouse_button(button, down);
+        }
+        let detail = format!("button={button:?} down={down}");
+        remotehub_core::bt_trace_event!("inject", "op=mouse_button {}", detail);
+        let res = native::mouse_button(button, down);
+        trace_inject_result("mouse_button", &detail, res)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -543,7 +609,12 @@ pub fn win_mouse_button(button: MouseAction, down: bool) -> Result<(), String> {
 pub fn win_mouse_double_click() -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        native::mouse_double_click()
+        if !remotehub_core::bt_trace::enabled() {
+            return native::mouse_double_click();
+        }
+        remotehub_core::bt_trace_event!("inject", "op=mouse_double_click");
+        let res = native::mouse_double_click();
+        trace_inject_result("mouse_double_click", "", res)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -554,7 +625,13 @@ pub fn win_mouse_double_click() -> Result<(), String> {
 pub fn win_move_mouse_delta(dx: i32, dy: i32) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        native::move_mouse_delta(dx, dy)
+        if !remotehub_core::bt_trace::enabled() {
+            return native::move_mouse_delta(dx, dy);
+        }
+        let detail = format!("dx={dx} dy={dy}");
+        remotehub_core::bt_trace_event!("inject", "op=move_mouse_delta {}", detail);
+        let res = native::move_mouse_delta(dx, dy);
+        trace_inject_result("move_mouse_delta", &detail, res)
     }
     #[cfg(not(target_os = "windows"))]
     {
@@ -566,7 +643,14 @@ pub fn win_move_mouse_delta(dx: i32, dy: i32) -> Result<(), String> {
 pub fn win_type_text(text: &str, enter: bool) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        native::type_text(text, enter)
+        if !remotehub_core::bt_trace::enabled() {
+            return native::type_text(text, enter);
+        }
+        // 隐私边界：只记字符数与是否回车，绝不记文本内容。
+        let detail = format!("len={} enter={}", text.chars().count(), enter);
+        remotehub_core::bt_trace_event!("inject", "op=type_text {}", detail);
+        let res = native::type_text(text, enter);
+        trace_inject_result("type_text", &detail, res)
     }
     #[cfg(not(target_os = "windows"))]
     {

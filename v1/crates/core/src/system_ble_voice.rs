@@ -326,6 +326,12 @@ impl AtvLink {
         // AUDIO_START (`04`) or START_SEARCH (`08`) mean the voice key; Google's remote sends
         // `08` right after its own `04` for the same press.
         if opcode == Some(0x04) || (opcode == Some(0x08) && self.last_ctl != Some(0x04)) {
+            crate::bt_trace_event!(
+                "ble_voice_key",
+                "opcode=0x{:02X} remote_streaming={}",
+                opcode.unwrap_or(0),
+                self.remote_streaming
+            );
             step.events.push(SystemBleVoiceEvent::VoiceKey);
         }
         self.last_ctl = opcode;

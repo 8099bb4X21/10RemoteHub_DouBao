@@ -29,6 +29,8 @@ import {
   checkVirtualMic,
   exportLogs,
   openLogsDir,
+  btTraceState,
+  setBtTrace,
   setVoiceTakeRecording,
   voiceTakeRecording,
   openVoiceTakesDir,
@@ -1527,6 +1529,12 @@ export default function App() {
   const [takeRecording, setTakeRecording] = useState(false);
   useEffect(() => {
     void voiceTakeRecording().then(setTakeRecording).catch(() => undefined);
+  }, []);
+  const [btTrace, setBtTraceOn] = useState(false);
+  useEffect(() => {
+    void btTraceState()
+      .then((st) => setBtTraceOn(st.enabled))
+      .catch(() => undefined);
   }, []);
   const [vmicChecking, setVmicChecking] = useState(false);
   const handleCheckVirtualMic = async () => {
@@ -5149,6 +5157,34 @@ export default function App() {
                       {tr("打开日志位置", "Open Logs Folder")}
                     </button>
                   </>
+                }
+              />
+
+              <SettingRow
+                title={tr("BT_UR02 调试日志（详细）", "BT_UR02 Debug Log (Verbose)")}
+                description={tr(
+                  "单独开关，和其它常驻日志互不影响：开启后把遥控器按键（event_key / button）、蓝牙语音键（ble_voice_key）、语音链路与状态机（event_voice_* / voice_*）、语音快捷键（voice_trigger）、注入路径（inject*）和 WinUHid 状态（uhid_*）写入 logs/bt-ur02.log，随「导出日志」一并打包。默认关闭，重启保持。",
+                  "A separate switch, independent of the other always-on logs: when on, remote keys (event_key / button), the Bluetooth voice key (ble_voice_key), the voice link and state machine (event_voice_* / voice_*), voice trigger keys (voice_trigger), injection paths (inject*) and WinUHid state (uhid_*) are written to logs/bt-ur02.log and included in Export Logs. Off by default; survives restarts."
+                )}
+                control={
+                  <ToggleSwitch
+                    ariaLabel={tr("BT_UR02 调试日志", "BT_UR02 debug log")}
+                    checked={btTrace}
+                    onChange={(on) =>
+                      void setBtTrace(on)
+                        .then((st) => {
+                          setBtTraceOn(st.enabled);
+                          tell(
+                            st.enabled
+                              ? tf("BT_UR02 调试日志已开启：{path}", "BT_UR02 debug log enabled: {path}", {
+                                  path: st.path,
+                                })
+                              : tr("BT_UR02 调试日志已关闭", "BT_UR02 debug log disabled")
+                          );
+                        })
+                        .catch((e) => tell(localizeBackendMessage(String(e)), true))
+                    }
+                  />
                 }
               />
 

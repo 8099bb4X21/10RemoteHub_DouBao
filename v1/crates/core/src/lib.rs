@@ -3,6 +3,7 @@
 //! Shared identically across desktop (macOS, Windows, Linux) and mobile (Android, iOS).
 
 pub mod asr;
+pub mod bt_trace;
 pub mod diagnostics;
 pub mod gestures;
 pub mod hid_reports;

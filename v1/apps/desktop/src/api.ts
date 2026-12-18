@@ -407,6 +407,26 @@ export async function openLogsDir(): Promise<void> {
   if (isTauriRuntime()) await tauriInvoke<void>("open_logs_dir");
 }
 
+/** 「BT_UR02 调试日志」当前状态（独立于其它常驻日志，默认关闭）。 */
+export interface BtTraceState {
+  enabled: boolean;
+  path: string;
+}
+
+/** 读取「BT_UR02 调试日志」开关与文件位置。 */
+export async function btTraceState(): Promise<BtTraceState> {
+  if (!isTauriRuntime()) return { enabled: false, path: "" };
+  return tauriInvoke<BtTraceState>("bt_trace_state");
+}
+
+/** 打开 / 关闭「BT_UR02 调试日志」，返回最新状态。 */
+export async function setBtTrace(enabled: boolean): Promise<BtTraceState> {
+  if (!isTauriRuntime()) {
+    throw new Error(tr("预览模式不支持调试日志", "The debug log is unavailable in browser preview"));
+  }
+  return tauriInvoke<BtTraceState>("set_bt_trace", { enabled });
+}
+
 /** 「录下遥控器的声音」(troubleshooting): resolves with whether it is on now. */
 export async function setVoiceTakeRecording(enabled: boolean): Promise<boolean> {
   if (!isTauriRuntime()) return false;

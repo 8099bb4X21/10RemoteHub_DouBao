@@ -1450,6 +1450,20 @@ fn open_logs_dir() {
     reveal_path(&dir);
 }
 
+/// 「BT_UR02 调试日志」当前状态：`{ enabled, path }`，`path` 为 `<配置目录>/logs/bt-ur02.log`。
+#[tauri::command(async)]
+fn bt_trace_state() -> serde_json::Value {
+    let (enabled, path) = remotehub_core::bt_trace::state();
+    serde_json::json!({ "enabled": enabled, "path": path.unwrap_or_default() })
+}
+
+/// 打开 / 关闭「BT_UR02 调试日志」（独立于其它常驻日志，状态重启保持），返回最新状态。
+#[tauri::command(async)]
+fn set_bt_trace(enabled: bool) -> serde_json::Value {
+    remotehub_core::bt_trace::set_enabled(enabled);
+    bt_trace_state()
+}
+
 /// 「录下遥控器的声音」 is on (troubleshooting; off again after a restart).
 static VOICE_TAKE_RECORDING: AtomicBool = AtomicBool::new(false);
 
@@ -4023,6 +4037,8 @@ fn run_desktop(config_dir_override: Option<PathBuf>, start_hidden: bool, _mappin
     let has_config_dir_override = config_dir_override.is_some();
     let config_dir = config_dir_override.unwrap_or_else(default_config_dir);
     install_panic_log(&config_dir);
+    // 「BT_UR02 调试日志」：记住日志目录并恢复上次保存的开关；未开启时各调用点只做一次原子读。
+    remotehub_core::bt_trace::init(&config_dir.join("logs"));
     #[cfg(target_os = "windows")]
     let win_platform = Arc::new(remotehub_hal_windows::WinPlatformBackend::new());
     #[cfg(target_os = "windows")]
@@ -4841,6 +4857,8 @@ fn run_desktop(config_dir_override: Option<PathBuf>, start_hidden: bool, _mappin
             signal_recording_progress,
             finish_signal_recording,
             open_logs_dir,
+            bt_trace_state,
+            set_bt_trace,
             set_voice_take_recording,
             voice_take_recording,
             remote_batteries,

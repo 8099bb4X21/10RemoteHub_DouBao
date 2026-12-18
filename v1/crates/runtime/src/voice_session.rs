@@ -254,6 +254,18 @@ impl PcmTakeAccumulator {
     }
 }
 
+/// 记一条语音快捷键触发行（`voice_trigger phase=down/up/tap keys=...`）。
+/// Hold 模式按下记 `down`、松开记 `up`；Toggle 模式记一次 `tap`；Manual 不触发快捷键，不记。
+fn trace_voice_trigger(phase: &str, mode: TriggerMode, keys: &[String]) {
+    remotehub_core::bt_trace_event!(
+        "voice_trigger",
+        "phase={} mode={:?} keys={}",
+        phase,
+        mode,
+        keys.join(",")
+    );
+}
+
 pub struct VoiceSession {
     owner: Option<VoiceOwner>,
     /// True when the active `RemoteMic` take uses the remote's own standard USB Audio Class
@@ -402,8 +414,14 @@ impl VoiceSession {
         }
         self.pending_trigger_at_ms = None;
         let trigger_res = match self.active_trigger_mode {
-            TriggerMode::Hold => platform.send_keys(&self.active_trigger_keys, true),
-            TriggerMode::Toggle => platform.tap_keys(&self.active_trigger_keys),
+            TriggerMode::Hold => {
+                trace_voice_trigger("down", self.active_trigger_mode, &self.active_trigger_keys);
+                platform.send_keys(&self.active_trigger_keys, true)
+            }
+            TriggerMode::Toggle => {
+                trace_voice_trigger("tap", self.active_trigger_mode, &self.active_trigger_keys);
+                platform.tap_keys(&self.active_trigger_keys)
+            }
             TriggerMode::Manual => Ok(()),
         };
         if let Err(err) = trigger_res {
@@ -445,6 +463,13 @@ impl VoiceSession {
     /// End a take: remote-mic takes first play out their queued audio (released in `tick`),
     /// anything else stops at once.
     fn finish_session(&mut self, now_ms: u64, platform: &dyn PlatformBackend, events: &mut Vec<VoiceEvent>) {
+        remotehub_core::bt_trace_event!(
+            "voice_finish",
+            "owner={:?} draining={} queued_ms={}",
+            self.owner,
+            self.drain_until_ms.is_some(),
+            self.queued_ms(now_ms)
+        );
         if self.owner != Some(VoiceOwner::RemoteMic) || self.drain_until_ms.is_some() {
             if self.drain_until_ms.is_none() {
                 self.stop_session(platform, events);
@@ -460,7 +485,16 @@ impl VoiceSession {
             self.stop_session(platform, events);
             return;
         }
-        self.drain_until_ms = Some(now_ms + self.queued_ms(now_ms) + REMOTE_DRAIN_MARGIN_MS);
+        let queued_ms = self.queued_ms(now_ms);
+        let until = now_ms + queued_ms + REMOTE_DRAIN_MARGIN_MS;
+        self.drain_until_ms = Some(until);
+        remotehub_core::bt_trace_event!(
+            "voice_drain_start",
+            "now_ms={} wait_ms={} queued_ms={}",
+            now_ms,
+            until.saturating_sub(now_ms),
+            queued_ms
+        );
     }
 
     pub fn clear_stale_suppression(&mut self) {
@@ -526,6 +560,13 @@ impl VoiceSession {
         platform: &dyn PlatformBackend,
     ) -> Vec<VoiceEvent> {
         let mut events = Vec::new();
+        remotehub_core::bt_trace_event!(
+            "voice_key",
+            "down={} mode={:?} mic={:?}",
+            down,
+            cfg.record_mode,
+            cfg.mic_source
+        );
         if cfg.mic_source == MicSource::Disabled {
             return events;
         }
@@ -581,8 +622,14 @@ impl VoiceSession {
                 self.pending_trigger_at_ms = Some(now_ms + trigger_delay);
             } else {
                 let trigger_res = match cfg.trigger_mode {
-                    TriggerMode::Hold => platform.send_keys(&cfg.trigger_keys, true),
-                    TriggerMode::Toggle => platform.tap_keys(&cfg.trigger_keys),
+                    TriggerMode::Hold => {
+                        trace_voice_trigger("down", cfg.trigger_mode, &cfg.trigger_keys);
+                        platform.send_keys(&cfg.trigger_keys, true)
+                    }
+                    TriggerMode::Toggle => {
+                        trace_voice_trigger("tap", cfg.trigger_mode, &cfg.trigger_keys);
+                        platform.tap_keys(&cfg.trigger_keys)
+                    }
                     TriggerMode::Manual => Ok(()),
                 };
                 if let Err(err) = trigger_res {
@@ -601,6 +648,12 @@ impl VoiceSession {
                 }
                 self.recognition_started = cfg.trigger_mode != TriggerMode::Manual;
             }
+            remotehub_core::bt_trace_event!(
+                "voice_session_start",
+                "owner=RemoteMic usb_audio_mic=true trigger={:?} keys={}",
+                cfg.trigger_mode,
+                cfg.trigger_keys.join(",")
+            );
             events.push(VoiceEvent::Started {
                 owner: VoiceOwner::RemoteMic,
             });
@@ -628,6 +681,13 @@ impl VoiceSession {
         platform: &dyn PlatformBackend,
     ) -> (Option<bool>, Vec<VoiceEvent>) {
         let mut events = Vec::new();
+        remotehub_core::bt_trace_event!(
+            "voice_key",
+            "down={} mode={:?} mic={:?}",
+            down,
+            cfg.record_mode,
+            cfg.mic_source
+        );
         if cfg.mic_source == MicSource::Disabled {
             return (None, events);
         }
@@ -844,6 +904,14 @@ impl VoiceSession {
             return (true, events);
         }
         if self.drain_until_ms.is_some_and(|until| now_ms >= until) {
+            remotehub_core::bt_trace_event!(
+                "voice_drain_end",
+                "reason=elapsed until_ms={} now_ms={}",
+                self.drain_until_ms.unwrap_or(0),
+                now_ms
+            );
+            // 清掉标记：随后的 stop_session 不再重复记一条 voice_drain_end。
+            self.drain_until_ms = None;
             self.stop_session(platform, &mut events);
             return (false, events);
         }
@@ -929,8 +997,14 @@ impl VoiceSession {
             self.pending_trigger_at_ms = Some(now_ms + trigger_delay);
         } else {
             let trigger_res = match cfg.trigger_mode {
-                TriggerMode::Hold => platform.send_keys(&cfg.trigger_keys, true),
-                TriggerMode::Toggle => platform.tap_keys(&cfg.trigger_keys),
+                TriggerMode::Hold => {
+                    trace_voice_trigger("down", cfg.trigger_mode, &cfg.trigger_keys);
+                    platform.send_keys(&cfg.trigger_keys, true)
+                }
+                TriggerMode::Toggle => {
+                    trace_voice_trigger("tap", cfg.trigger_mode, &cfg.trigger_keys);
+                    platform.tap_keys(&cfg.trigger_keys)
+                }
                 TriggerMode::Manual => Ok(()),
             };
             if let Err(err) = trigger_res {
@@ -954,10 +1028,22 @@ impl VoiceSession {
         self.awaiting_listener = hold && platform.audio_recognizer_listening().is_some();
         let wait = if self.awaiting_listener { REMOTE_LISTEN_WAIT_MS } else { REMOTE_LEAD_MS };
         self.lead_until_ms = hold.then(|| now_ms + trigger_delay + wait);
+        remotehub_core::bt_trace_event!(
+            "voice_session_start",
+            "owner={:?} trigger={:?} keys={} delay_ms={} lead_ms={}",
+            owner,
+            cfg.trigger_mode,
+            cfg.trigger_keys.join(","),
+            trigger_delay,
+            if hold { wait } else { 0 }
+        );
         Ok(())
     }
 
     fn stop_session(&mut self, platform: &dyn PlatformBackend, events: &mut Vec<VoiceEvent>) {
+        if let Some(until) = self.drain_until_ms.take() {
+            remotehub_core::bt_trace_event!("voice_drain_end", "reason=stopped until_ms={}", until);
+        }
         self.pending_trigger_at_ms = None;
         self.lead_until_ms = None;
         self.awaiting_listener = false;
@@ -970,14 +1056,27 @@ impl VoiceSession {
         let Some(owner) = self.owner.take() else {
             return;
         };
+        remotehub_core::bt_trace_event!(
+            "voice_stop",
+            "owner={:?} usb_mic={} recognition_started={}",
+            owner,
+            is_usb_mic,
+            self.recognition_started
+        );
         let release_trigger = |started: &mut bool,
                                mode: TriggerMode,
                                keys: &[String],
                                events: &mut Vec<VoiceEvent>| {
             if *started {
                 let res = match mode {
-                    TriggerMode::Hold => platform.send_keys(keys, false),
-                    TriggerMode::Toggle => platform.tap_keys(keys),
+                    TriggerMode::Hold => {
+                        trace_voice_trigger("up", mode, keys);
+                        platform.send_keys(keys, false)
+                    }
+                    TriggerMode::Toggle => {
+                        trace_voice_trigger("tap", mode, keys);
+                        platform.tap_keys(keys)
+                    }
                     TriggerMode::Manual => Ok(()),
                 };
                 if let Err(err) = res {
