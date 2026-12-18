@@ -10,7 +10,9 @@
 param(
     [string]$OutDir = "",
     [string]$VbCableZip = "",
-    [string]$WinUHidDir = ""
+    [string]$WinUHidDir = "",
+    # CI（GitHub Actions）不跑工作区测试：托管 runner 没有真实音频/HID 设备，只用编译验证各 crate。
+    [switch]$SkipTests
 )
 
 $ErrorActionPreference = "Stop"
@@ -173,13 +175,20 @@ $env:CARGO_ENCODED_RUSTFLAGS = (@(
     "--remap-path-prefix=$V1Dir=/src"
 ) -join [char]0x1f)
 
-Write-Host "==> Running workspace tests on Windows..."
+if (-not $SkipTests) {
+    Write-Host "==> Running workspace tests on Windows..."
+    Push-Location $V1Dir
+    try {
+        cargo test --workspace
+        if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
+    } finally {
+        Pop-Location
+    }
+}
+
+Write-Host "==> Building release 10RemoteHubDriverService.exe and 10remotehub-cli.exe..."
 Push-Location $V1Dir
 try {
-    cargo test --workspace
-    if ($LASTEXITCODE -ne 0) { throw "cargo test failed" }
-
-    Write-Host "==> Building release 10RemoteHubDriverService.exe and 10remotehub-cli.exe..."
     cargo build --release -p remotehub-win-driver-service --bin 10RemoteHubDriverService -p remotehub-cli --bin 10remotehub-cli
     if ($LASTEXITCODE -ne 0) { throw "cargo build helper binaries failed" }
 } finally {
@@ -269,8 +278,10 @@ Push-Location $DesktopDir
 try {
     pnpm install --registry=https://registry.npmmirror.com
     if ($LASTEXITCODE -ne 0) { throw "pnpm install failed" }
-    pnpm test
-    if ($LASTEXITCODE -ne 0) { throw "pnpm test failed" }
+    if (-not $SkipTests) {
+        pnpm test
+        if ($LASTEXITCODE -ne 0) { throw "pnpm test failed" }
+    }
     pnpm tauri build --bundles nsis --config $OverridePath
     if ($LASTEXITCODE -ne 0) { throw "pnpm tauri build failed" }
 } finally {

@@ -1,0 +1,21 @@
+name: build-windows
+
+# 手动触发：只编译，产物在本次 Run 的 Artifacts 里，不发版。
+# 需要发版时请自行补 release 工作流。
+# 不在 push 时自动构建：避免文档/工作流提交也触发编译。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  setup-exe:
+    uses: ./.github/workflows/build-windows-reusable.yml
+    permissions:
+      contents: read
