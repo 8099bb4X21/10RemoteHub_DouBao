@@ -190,3 +190,27 @@
 
 - 关闭「语音键自动开麦」后，UR02 收到 `08` 不回 `0c 00` 时的行为（是否重试/超时）；
   若它仍自行推流，`04 → 0d` 兜底会立即关掉，日志里会看到 `atv_ctl 04` 紧跟 `atv_tx 0d`。
+
+## 10. 2026-12-19 追加修复：连接时开关被重置
+
+现象：配置里 `hardware_voice_key=false`，日志里 `voice_key_policy hardware_voice_key=false`、
+`voice_stream_cmd … hardware_voice_key=false`，但按语音键仍然立刻 `atv_tx 0c00` 开麦。
+
+日志证据（14:11:24）：
+
+```
+06:11:24.089 atv_ctl hex=08
+06:11:24.089 atv_tx hex=0c00          ← 没有对应的 voice_dispatch active=true
+06:11:24.090 event_key hid:12:207 down=true
+06:11:24.126 voice_stream_start
+```
+
+根因：`AtvLink::on_ready` 在遥控器连上时执行 `self.voice = AtvVoiceSession::new(...)`，
+只恢复了 toggle 模式和 ADPCM nibble 顺序，**没有恢复 `hardware_voice_key_enabled`**。
+启动时同步下去的 `false` 只作用在连接前的旧会话上，连接后新会话回到默认 `true`，
+于是硬件 `08` 又被答成 `MIC_OPEN`。
+
+修复：`on_ready` 重建会话后重新套用 `self.hardware_voice_key`
+（`v1/crates/core/src/system_ble_voice.rs`），并新增回归测试
+`hardware_voice_key_off_survives_ready_and_still_allows_host_open`：
+连接后硬件按键不产生写命令，主机主动开麦仍发 `0c 00`。

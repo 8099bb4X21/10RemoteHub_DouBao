@@ -253,6 +253,9 @@ impl AtvLink {
     pub fn on_ready(&mut self, ready: &str) -> LinkStep {
         self.voice = AtvVoiceSession::new(self.use_remote_mic);
         self.voice.set_toggle_mode(self.toggle_mode);
+        // 连上时新建会话会把「语音键自动开麦」丢回默认开：必须把当前策略重新套上去，
+        // 否则同步过的 false 只在连接前有效（2026-12-19 实测：开关为 false 仍回 MIC_OPEN）。
+        self.voice.set_hardware_voice_key_enabled(self.hardware_voice_key);
         self.voice.low_nibble_first = self.low_nibble_first;
         self.connected = true;
         self.last_state = None;
@@ -507,6 +510,24 @@ mod tests {
             SourceEvent::StatusChanged(st) => Some(st.voice_ready()),
             _ => None,
         })
+    }
+
+    #[test]
+    fn hardware_voice_key_off_survives_ready_and_still_allows_host_open() {
+        let mut link = AtvLink::new();
+        let _ = link.set_use_remote_mic(true);
+        link.set_hardware_voice_key(false);
+        // 遥控器连上会新建语音会话；开关必须延续，否则按下语音键又会回 MIC_OPEN。
+        let _ = link.on_ready("AAAA-1\tremote");
+        let press = link.on_ctl(&[0x08]);
+        assert!(press.writes.is_empty(), "hardware press must stay silent: {:?}", press.writes);
+        // 主机主动开麦（按键映射「语音」）不受影响。
+        let host = link.set_voice_active(true);
+        assert!(
+            host.writes.iter().any(|w| w == &vec![0x0C, 0x00]),
+            "host open must send MIC_OPEN: {:?}",
+            host.writes
+        );
     }
 
     #[test]
