@@ -1163,6 +1163,9 @@ pub struct VoiceConfig {
     /// 也不会占用 60 秒上限，可把该键映射成其它功能；主机主动开麦（其它键映射「语音」）不受影响。
     #[serde(default = "default_true")]
     pub hardware_voice_key: bool,
+    /// 松手后延迟关闭语音流的时间（0–600 毫秒，100 毫秒一档），用来避免尾音被切断。
+    #[serde(default)]
+    pub close_delay_ms: u32,
 }
 
 fn default_voice_keys() -> Vec<String> {
@@ -1191,6 +1194,7 @@ impl Default for VoiceConfig {
             auto_focus: false,
             app_layers_enabled: true,
             hardware_voice_key: true,
+            close_delay_ms: 0,
         }
     }
 }
@@ -1280,6 +1284,11 @@ impl VoiceConfig {
     pub fn validate(&self, platform: Option<&str>) -> Result<(), ModelError> {
         if !(0.0..=24.0).contains(&self.gain_db) || !self.gain_db.is_finite() {
             return Err(ModelError::Validation("语音增益无效".to_string()));
+        }
+        if self.close_delay_ms > 600 {
+            return Err(ModelError::Validation(
+                "延迟关闭时间应为 0–600 毫秒".to_string(),
+            ));
         }
         validate_keys(&self.trigger_keys, true, platform)
     }

@@ -3520,6 +3520,25 @@ export default function App() {
                     }
                   />
                   <SettingRow
+                    title={tr("松手后延迟关闭", "Close Delay After Release")}
+                    description={tr(
+                      "说完话松手后再多录一小段，避免尾音被切断；0 毫秒为立即关闭，最大 600 毫秒。",
+                      "Keep recording briefly after you release so the last syllable is not cut off. 0 ms closes immediately; maximum 600 ms."
+                    )}
+                    control={
+                      <SegmentedControl
+                        compact
+                        ariaLabel={tr("松手后延迟关闭时间", "Close delay after release")}
+                        value={String(activeRemote.voice.close_delay_ms ?? 0)}
+                        options={[0, 100, 200, 300, 400, 500, 600].map((ms) => ({
+                          value: String(ms),
+                          label: ms === 0 ? tr("关闭", "Off") : `${ms}ms`,
+                        }))}
+                        onChange={(v) => void handleUpdateVoice({ close_delay_ms: Number(v) })}
+                      />
+                    }
+                  />
+                  <SettingRow
                     title={SETTINGS_COPY.autoFocusTitle}
                     description={SETTINGS_COPY.autoFocusDesc}
                     control={

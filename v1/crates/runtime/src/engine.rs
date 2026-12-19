@@ -3948,7 +3948,8 @@ mod tests {
     use super::*;
     use crate::platform::{DetectedDevice, PermissionsSnapshot, PickedUiElement};
     use remotehub_core::model::{
-        Button, Connection, ConnectionTransport, Profile, UiElementOp, UiElementSpec, VoiceConfig,
+        Button, Connection, ConnectionTransport, MicSource, Profile, RecordMode, TriggerMode,
+        UiElementOp, UiElementSpec, VoiceConfig,
     };
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -4572,6 +4573,93 @@ mod tests {
             &plat,
         );
         assert_eq!(plat.taps.lock().unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn close_delay_keeps_take_open_then_stops_and_new_press_restarts_cleanly() {
+        let tmp = std::env::temp_dir().join(format!("rh-close-delay-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let mut eng = RuntimeEngine::new(tmp.clone(), None);
+        let plat = MockPlatform::default();
+        let voice = VoiceConfig {
+            mic_source: MicSource::Computer,
+            record_mode: RecordMode::Hold,
+            trigger_mode: TriggerMode::Manual,
+            close_delay_ms: 300,
+            ..VoiceConfig::default()
+        };
+        let lib = RemoteLibrary {
+            version: 2,
+            active: "r1".into(),
+            remotes: vec![Remote {
+                id: "r1".into(),
+                name: "测试遥控器".into(),
+                connections: vec![Connection {
+                    transport: ConnectionTransport::Bluetooth,
+                    vendor: 0x0508,
+                    product: 0x1980,
+                    units: Vec::new(),
+                    vendor_id_source: None,
+                }],
+                voice_protocol: None,
+                active_profile_id: "p1".into(),
+                voice,
+                profiles: vec![Profile {
+                    id: "p1".into(),
+                    name: "默认".into(),
+                    vendor: 0x0508,
+                    product: 0x1980,
+                    image: String::new(),
+                    version: 1,
+                    buttons: vec![Button {
+                        id: "b-voice".into(),
+                        name: "语音".into(),
+                        trigger: "hid:12:65".into(),
+                        extra_triggers: Vec::new(),
+                        role: "voice".into(),
+                        rect: [0.0, 0.0, 0.1, 0.1],
+                        action: Action::Voice,
+                        double_action: Action::None,
+                        long_action: Action::None,
+                        mouse_action: Action::None,
+                        raw_packet: None,
+                    }],
+                    app_layers: Vec::new(),
+                }],
+            }],
+            settings: Default::default(),
+        };
+        eng.set_library(lib, &plat).unwrap();
+        let press = |down: bool| SourceEvent::Key {
+            trigger: "hid:12:65".into(),
+            down,
+            raw_packet: None,
+        };
+        let (_, notes) = eng.handle_source_event(press(true), 0, &plat);
+        assert!(notes.iter().any(|n| matches!(n, UiNotification::VoiceActive { active: true })));
+        // 松手：延迟 300ms 内不得结束
+        let (_, notes) = eng.handle_source_event(press(false), 100, &plat);
+        assert!(eng.voice_busy());
+        assert!(!notes.iter().any(|n| matches!(n, UiNotification::VoiceActive { active: false })));
+        // 连续抬起（抖动）不能延长/提前
+        let _ = eng.handle_source_event(press(false), 150, &plat);
+        let (_, notes) = eng.tick(300, &plat);
+        assert!(eng.voice_busy(), "still inside the close delay");
+        assert!(!notes.iter().any(|n| matches!(n, UiNotification::VoiceActive { active: false })));
+        // 到点后关闭
+        let (_, notes) = eng.tick(450, &plat);
+        assert!(!eng.voice_busy());
+        assert!(notes.iter().any(|n| matches!(n, UiNotification::VoiceActive { active: false })));
+
+        // 延迟期间再按：结束旧会话并立即开始新会话
+        let _ = eng.handle_source_event(press(true), 1000, &plat);
+        let _ = eng.handle_source_event(press(false), 1050, &plat);
+        assert!(eng.voice_busy());
+        let (_, notes) = eng.handle_source_event(press(true), 1100, &plat);
+        assert!(eng.voice_busy(), "new press starts a fresh take");
+        assert!(notes.iter().any(|n| matches!(n, UiNotification::VoiceActive { active: false })));
+        assert!(notes.iter().any(|n| matches!(n, UiNotification::VoiceActive { active: true })));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

@@ -214,3 +214,27 @@
 （`v1/crates/core/src/system_ble_voice.rs`），并新增回归测试
 `hardware_voice_key_off_survives_ready_and_still_allows_host_open`：
 连接后硬件按键不产生写命令，主机主动开麦仍发 `0c 00`。
+
+## 11. 松手后延迟关闭（0–600 ms）
+
+用途：说完话松手太快时，尾音可能还没推完就关流。语音设置新增「松手后延迟关闭」，
+0 / 100 / 200 / 300 / 400 / 500 / 600 毫秒，默认 0（立即关闭）。
+
+实现（`v1/crates/runtime/src/voice_session.rs`）：
+
+- `VoiceConfig.close_delay_ms`（serde 默认 0，校验 ≤600），开始时写入会话。
+- 松手时不再立即 `stop_session`：
+  - 电脑麦克风 / USB 麦克风：挂 `close_at_ms = 松手时刻 + delay`，到点才停；
+  - 遥控器麦克风：原有“排空队列”逻辑不变，另外记录 `close_at_ms`；`tick` 里
+    必须 **排空结束且到达 close_at** 才真正关闭（两者取较晚），避免延迟反而截断排空。
+- 防抖与连按：
+  - 同一次松手的重复抬起不会重排定时（`close_at_ms` 已存在直接返回）；
+  - 延迟期间再次按下：立即结束旧会话并发 MIC_CLOSE，然后按新按下开始新会话；
+  - 延迟期间切 Toggle、取消、断开等路径都由 `stop_session` 清掉挂起定时。
+- 新日志：`voice_close_delay`（挂起）与 `voice_close_delay_end`（到点或被打断）。
+
+测试：
+
+- `close_delay_keeps_take_open_then_stops_and_new_press_restarts_cleanly`：
+  300 ms 延迟内保持录音、重复抬起不延长、到点关闭；延迟期间再按会先结束再重开。
+- 遥控器麦克风路径沿用原有 `voice_drain_*` 测试（排空语义未被改变）。

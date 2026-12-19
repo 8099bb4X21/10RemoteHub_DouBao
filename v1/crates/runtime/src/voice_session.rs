@@ -297,6 +297,10 @@ pub struct VoiceSession {
     fed_ms: u64,
     /// The take ended; the trigger key is released when this time is reached.
     drain_until_ms: Option<u64>,
+    /// 当前配置的「松手后延迟关闭」毫秒数（0–600）。
+    close_delay_ms: u64,
+    /// 排空结束后真正关闭的时刻；`None` 表示没有挂起的延迟关闭。
+    close_at_ms: Option<u64>,
 }
 
 impl Default for VoiceSession {
@@ -329,6 +333,8 @@ impl VoiceSession {
             playback_start_ms: None,
             fed_ms: 0,
             drain_until_ms: None,
+            close_delay_ms: 0,
+            close_at_ms: None,
         }
     }
 
@@ -346,9 +352,10 @@ impl VoiceSession {
         self.started_at_ms
     }
 
-    /// A remote-mic take that ended and is still playing its queued audio.
+    /// A remote-mic take that ended and is still playing its queued audio (or waiting out the
+    /// configured close delay).
     pub fn is_draining(&self) -> bool {
-        self.drain_until_ms.is_some()
+        self.drain_until_ms.is_some() || self.close_at_ms.is_some()
     }
 
     /// Audio handed to the virtual microphone that has not played yet (ms).
@@ -471,8 +478,8 @@ impl VoiceSession {
             self.queued_ms(now_ms)
         );
         if self.owner != Some(VoiceOwner::RemoteMic) || self.drain_until_ms.is_some() {
-            if self.drain_until_ms.is_none() {
-                self.stop_session(platform, events);
+            if self.drain_until_ms.is_none() && self.close_at_ms.is_none() {
+                self.schedule_close(now_ms, platform, events);
             }
             return;
         }
@@ -494,6 +501,36 @@ impl VoiceSession {
             now_ms,
             until.saturating_sub(now_ms),
             queued_ms
+        );
+        // 延迟为 0 时沿用原来的排空逻辑（排空结束才停）；有延迟时再叠加一个关闭时刻。
+        if self.close_delay_ms > 0 {
+            self.schedule_close(now_ms, platform, events);
+        }
+    }
+
+    /// 松手后按配置延迟关闭：0 ms 立即停止；有延迟时挂一个关闭时刻，由 `tick` 到点再停。
+    /// 已经挂起时直接返回，避免连续抬起/抖动反复延长。
+    fn schedule_close(
+        &mut self,
+        now_ms: u64,
+        platform: &dyn PlatformBackend,
+        events: &mut Vec<VoiceEvent>,
+    ) {
+        if self.owner.is_none() || self.close_at_ms.is_some() {
+            return;
+        }
+        if self.close_delay_ms == 0 {
+            self.stop_session(platform, events);
+            return;
+        }
+        let close_at = now_ms + self.close_delay_ms;
+        self.close_at_ms = Some(close_at);
+        remotehub_core::bt_trace_event!(
+            "voice_close_delay",
+            "ms={} close_at_ms={} owner={:?}",
+            self.close_delay_ms,
+            close_at,
+            self.owner
         );
     }
 
@@ -582,7 +619,7 @@ impl VoiceSession {
         };
         if want_start {
             self.suppressed_stale_source = None;
-            if self.drain_until_ms.is_some() {
+            if self.drain_until_ms.is_some() || self.close_at_ms.is_some() {
                 self.stop_session(platform, &mut events);
             }
             if self.owner.is_some() {
@@ -611,6 +648,8 @@ impl VoiceSession {
             self.awaiting_listener = false;
             self.lead_buf.clear();
             self.drain_until_ms = None;
+            self.close_delay_ms = u64::from(cfg.close_delay_ms.min(600));
+            self.close_at_ms = None;
 
             let trigger_delay = if cfg.trigger_mode != TriggerMode::Manual {
                 platform.audio_post_switch_trigger_delay_ms()
@@ -660,7 +699,7 @@ impl VoiceSession {
             events
         } else {
             self.toggled_on = false;
-            self.stop_session(platform, &mut events);
+            self.schedule_close(now_ms, platform, &mut events);
             events
         }
     }
@@ -706,8 +745,8 @@ impl VoiceSession {
         let use_remote = cfg.mic_source == MicSource::Remote && remote_mic_supported;
         if want_start {
             self.suppressed_stale_source = None;
-            if self.drain_until_ms.is_some() {
-                // A new press while the last take is still playing out: end that one now.
+            if self.drain_until_ms.is_some() || self.close_at_ms.is_some() {
+                // A new press while the last take is still playing out / waiting to close: end it now.
                 self.stop_session(platform, &mut events);
             }
             if self.owner.is_some() {
@@ -760,7 +799,7 @@ impl VoiceSession {
                 self.finish_session(now_ms, platform, &mut events);
                 return (Some(false), events);
             }
-            self.stop_session(platform, &mut events);
+            self.schedule_close(now_ms, platform, &mut events);
             (None, events)
         }
     }
@@ -801,8 +840,8 @@ impl VoiceSession {
         }
         self.pending_remote_start_until_ms = None;
         self.pending_remote_source = None;
-        if self.drain_until_ms.is_some() {
-            // The previous take is still playing out: end it so the new one can start.
+        if self.drain_until_ms.is_some() || self.close_at_ms.is_some() {
+            // The previous take is still playing out (or waiting out its close delay): end it now.
             self.stop_session(platform, &mut events);
         }
         if self.owner.is_some() {
@@ -903,15 +942,30 @@ impl VoiceSession {
             self.stop_session(platform, &mut events);
             return (true, events);
         }
-        if self.drain_until_ms.is_some_and(|until| now_ms >= until) {
-            remotehub_core::bt_trace_event!(
-                "voice_drain_end",
-                "reason=elapsed until_ms={} now_ms={}",
-                self.drain_until_ms.unwrap_or(0),
-                now_ms
-            );
-            // 清掉标记：随后的 stop_session 不再重复记一条 voice_drain_end。
+        let drain_pending = self.drain_until_ms;
+        let close_pending = self.close_at_ms;
+        let drain_done = drain_pending.is_none_or(|until| now_ms >= until);
+        let close_done = close_pending.is_none_or(|at| now_ms >= at);
+        if (drain_pending.is_some() || close_pending.is_some()) && drain_done && close_done {
+            if let Some(until) = drain_pending {
+                remotehub_core::bt_trace_event!(
+                    "voice_drain_end",
+                    "reason=elapsed until_ms={} now_ms={}",
+                    until,
+                    now_ms
+                );
+            }
+            if let Some(at) = close_pending {
+                remotehub_core::bt_trace_event!(
+                    "voice_close_delay_end",
+                    "close_at_ms={} now_ms={}",
+                    at,
+                    now_ms
+                );
+            }
+            // 清掉标记：随后的 stop_session 不再重复记一条结束事件。
             self.drain_until_ms = None;
+            self.close_at_ms = None;
             self.stop_session(platform, &mut events);
             return (false, events);
         }
@@ -1023,6 +1077,8 @@ impl VoiceSession {
         self.playback_start_ms = None;
         self.fed_ms = 0;
         self.drain_until_ms = None;
+        self.close_delay_ms = u64::from(cfg.close_delay_ms.min(600));
+        self.close_at_ms = None;
         let will_recognize = self.recognition_started || self.pending_trigger_at_ms.is_some();
         let hold = owner == VoiceOwner::RemoteMic && will_recognize;
         self.awaiting_listener = hold && platform.audio_recognizer_listening().is_some();
@@ -1043,6 +1099,9 @@ impl VoiceSession {
     fn stop_session(&mut self, platform: &dyn PlatformBackend, events: &mut Vec<VoiceEvent>) {
         if let Some(until) = self.drain_until_ms.take() {
             remotehub_core::bt_trace_event!("voice_drain_end", "reason=stopped until_ms={}", until);
+        }
+        if let Some(at) = self.close_at_ms.take() {
+            remotehub_core::bt_trace_event!("voice_close_delay_end", "reason=stopped close_at_ms={}", at);
         }
         self.pending_trigger_at_ms = None;
         self.lead_until_ms = None;

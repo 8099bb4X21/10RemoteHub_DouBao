@@ -111,6 +111,8 @@ export interface VoiceConfigData {
   app_layers_enabled: boolean;
   /** 遥控器自己的语音键是否允许开麦（缺省视为允许）。 */
   hardware_voice_key?: boolean;
+  /** 松手后延迟关闭语音流（0–600ms，100ms 档位）。 */
+  close_delay_ms?: number;
 }
 
 export interface RemoteData {
